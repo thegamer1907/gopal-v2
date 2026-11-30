@@ -6,6 +6,28 @@ reads the top entry first.
 
 ---
 
+## 2026-11-30 (end of day) — Where things stand
+**App:** v0.15.2 is released. It's the red outline on an Add Order row when Rate < Final Rate (issue #4, PR #5),
+built by Claude Code and shipped by gopal-bot on the client's 🚀. The border was checked through the demo
+screenshots, and the release came from that merge.
+
+**Automation now in this repo:**
+- `claude.yml`: Claude Code builds `ready-for-claude` issues and `@claude` comments.
+- `ci.yml`: checks, bot tests, the upgrade check, and `e2e-demo`, which takes before/after screenshots from the
+  per-PR demo script `e2e/demos/issue-<N>.mjs`; all scripts also run as UI regression tests.
+- Seed data: `internal/seed`, `internal/dbtest`, `cmd/seed`.
+
+See `CLAUDE.md` (CI and release sections) and DECISIONS 2026-11-30.
+
+**gopal-bot:** M1–M6 work end to end (see `bot/CLAUDE.md` status and `bot/docs/WORKLOG.md`). It runs locally in
+Docker (`bot/`, `make up`) with GitHub webhooks relayed by a smee.io channel (`GITHUB_EVENTS_URL` in `bot/.env`).
+
+**Next steps:** bot M7 (daily spending cap and `/pause` first, then `/status`, `/usage`, reminders), then M8
+(move the bot to a server). Smaller open items: a real long voice note, photos from the phone, and rewriting the Q&A
+eval (`bot/docs/EVAL.md`, stale since M5).
+
+---
+
 ## 2026-11-30 — Add Order: red border when Rate < Final Rate (issue #4)
 **Did:** `isBelowFinalRate`/`lineFinalRate` in `lib/markup.ts` (+ tests); `AddOrder.tsx` outlines the row red. Docs: FEATURES, DECISIONS, UI. DATA_MODEL unchanged (no schema change). Not run in the live app.
 **Next steps:** Harshit checks the border by hand.
