@@ -1311,3 +1311,13 @@ have to re-litigate.
 - **Why:** gopal-v2 had no automation for issues. A GitHub App gives the bot its own identity, and M6 needs its
   webhooks. The subscription keeps build cost flat.
 - **Not yet:** `ci.yml` and the demo-screenshot pipeline (bot M6). Details: `bot/docs/DESIGN.md` §8.
+
+### 2026-11-30 — Every code change comes with regression tests
+- **Decision:** every code change (by Claude interactively or in `claude.yml`) adds tests that pin the new or fixed
+  behaviour; a bug fix gets a test that fails without the fix. Go logic is tested in `internal/` (`_test.go`, and
+  migrations are tested against an existing DB keeping its rows). Frontend logic lives in pure `frontend/src/lib`
+  functions with Vitest `*.test.ts`; logic is moved out of components to make it testable. Existing tests are never
+  weakened to make a change pass. Rule text: root `CLAUDE.md` (working rules) and rule 3 of `claude.yml`'s instructions.
+- **Why:** requests will now be built unattended by Claude Code from the client's specs. Tests are what stop the
+  next request from silently breaking the last one.
+- **Not chosen (for now):** a component-test framework (e.g. React Testing Library); adding one needs its own entry here.

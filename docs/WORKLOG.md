@@ -36,8 +36,11 @@ Harshit with a forwarded request. Details are in `bot/docs/WORKLOG.md`. Uncommit
 issue labelled `ready-for-claude`. New `.github/workflows/claude.yml` (see DECISIONS 2026-11-30) runs Claude Code on it.
 Details are in `bot/docs/WORKLOG.md`. Uncommitted.
 
-**Next steps:** set up the gopal-bot GitHub App and the repo secrets (`bot/docs/DESIGN.md` §8.1), push claude.yml to main,
-then the real end-to-end demo. After that, M6.
+**Later:** M4/M5 and `claude.yml` were committed and pushed (`257e005`). The GitHub App `gopal-v2-bot` and the repo
+secrets/variables are set up. New rule (DECISIONS 2026-11-30): every code change adds regression tests. It's in
+`CLAUDE.md` and `claude.yml` (uncommitted).
+
+**Next steps:** the first real end-to-end run (a small request → ✅ → issue → Claude Code PR), then M6.
 
 ---
 

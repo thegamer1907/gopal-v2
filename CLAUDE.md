@@ -37,6 +37,20 @@ Then skim `docs/DECISIONS.md` and `docs/DATA_MODEL.md` as the task requires.
   actually works before reporting it done. Unit tests/builds alone don't count. Report
   honestly what was and wasn't exercised (e.g. the native Save dialog can't be driven by
   browser automation, so file downloads need a manual check).
+- **Every code change adds regression tests** that pin the new or fixed behaviour, so later
+  changes can't silently break it. For a bug fix, the test fails before the fix and passes after.
+  Where tests go:
+  - Go logic (queries, migrations, calculations, reports) → `_test.go` next to it in `internal/`.
+    For a migration, test that it applies to an existing database and keeps its rows.
+  - Frontend logic → a pure function in `frontend/src/lib/` with a `*.test.ts` (Vitest). If a
+    change is in a component, move the logic (calcs, filtering, formatting, validation) into
+    `src/lib` so it can be tested. There's no component-test setup; don't add a new test
+    framework without recording it in `docs/DECISIONS.md`.
+  - Don't weaken or delete an existing test to make a change pass. If a test's expectation
+    really changed, say so in the PR or reply.
+
+  Run `cd frontend && npm test` and `go test ./internal/...` before reporting done. These
+  don't replace the running-app check above.
 - **The dev database is test data — leave test rows in it.** When testing in the running
   app you may add/edit companies, items, bills, orders etc. in the dev DB and do **not** need
   to clean up or restore it afterwards. (Never do this to the client's real database.)
