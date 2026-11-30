@@ -39,7 +39,7 @@ func (r *Runner) agentRespond(ctx context.Context, it store.OutboxItem) outcome 
 	if err != nil {
 		return outcome{err: err}
 	}
-	if latest > job.MessageID {
+	if latest > job.MessageID && !job.Force {
 		r.Log.Info("agent job superseded by a newer message", "key", it.Key, "latest_message_id", latest)
 		return outcome{result: []byte(`{"superseded":true}`)}
 	}
@@ -50,16 +50,19 @@ func (r *Runner) agentRespond(ctx context.Context, it store.OutboxItem) outcome 
 	turnCtx, cancel := context.WithTimeout(ctx, r.TurnTimeout)
 	defer cancel()
 
-	summary, history, err := r.conversation(turnCtx, job)
+	summary, msgs, err := r.conversation(turnCtx, job)
 	if err != nil {
 		return r.agentFailure(ctx, job, it, err)
 	}
+	history := r.history(turnCtx, msgs)
 	mode := job.ReplyMode
 	if mode == "" || (mode == "voice" && r.Voice == nil) {
 		mode = "text"
 	}
+	sess := &requestSession{r: r, job: job, mode: mode}
 	res, err := r.Agent.Respond(turnCtx, agent.Turn{
 		UserRole: job.Role, Summary: summary, History: history, ReplyMode: mode, Now: r.Store.Now(),
+		Requests: sess, RequestsContext: r.requestsContext(turnCtx, job.UserID),
 	})
 	r.recordUsage(ctx, job.UserID, res.Usage)
 	if err != nil {
@@ -74,9 +77,15 @@ func (r *Runner) agentRespond(ctx context.Context, it store.OutboxItem) outcome 
 			text = echoPrefix(job.Role, m.Text) + text
 		}
 	}
+	// A read-back is part of the reply message: the reply line, then the read-back,
+	// with the ✅/✏️/❌ buttons on the last chunk.
+	prop := sess.proposal
+	if prop != nil {
+		text = strings.TrimSpace(text + "\n\n" + prop.readback)
+	}
 	chunks := telegram.SplitText(text, telegram.MaxText-96)
 	return outcome{
-		result: []byte(mustJSON(map[string]any{"iterations": res.Iterations, "chunks": len(chunks), "mode": mode})),
+		result: []byte(mustJSON(map[string]any{"iterations": res.Iterations, "chunks": len(chunks), "mode": mode, "proposed": prop != nil})),
 		onDone: func(q *store.Q) error {
 			// Voice first: outbox runs in order, so the bubble arrives before the text.
 			if mode == "voice" {
@@ -87,18 +96,53 @@ func (r *Runner) agentRespond(ctx context.Context, it store.OutboxItem) outcome 
 						speak = d
 					}
 				}
+				if prop != nil {
+					rb := prop.devanagari
+					if rb == "" {
+						rb = prop.readback
+					}
+					speak = strings.TrimSpace(speak + " " + rb)
+				}
 				payload := mustJSON(SpeakJob{ChatID: job.ChatID, UserID: job.UserID, Text: speak, Lang: lang})
 				if _, err := q.OutboxEnqueue(ctx, fmt.Sprintf("voice:tg:%d", job.UpdateID), "tg.send_voice", []byte(payload)); err != nil {
 					return err
 				}
 			}
 			for i, c := range chunks {
+				key := fmt.Sprintf("reply:tg:%d:%d", job.UpdateID, i)
+				if prop != nil && i == len(chunks)-1 {
+					payload := mustJSON(SendButtonsJob{ChatID: job.ChatID, UserID: job.UserID, Text: c,
+						Rows: readbackRows(job.Role, prop.buttons), Tokens: tokensOf(prop.buttons)})
+					if _, err := q.OutboxEnqueue(ctx, key, "tg.send_buttons", []byte(payload)); err != nil {
+						return err
+					}
+					continue
+				}
 				payload := mustJSON(SendText{ChatID: job.ChatID, UserID: job.UserID, Text: c})
-				if _, err := q.OutboxEnqueue(ctx, fmt.Sprintf("reply:tg:%d:%d", job.UpdateID, i), "tg.send_message", []byte(payload)); err != nil {
+				if _, err := q.OutboxEnqueue(ctx, key, "tg.send_message", []byte(payload)); err != nil {
 					return err
 				}
 			}
-			if len(res.AdminNotes) == 0 {
+			if c := sess.cancel; c != nil {
+				msg := fmt.Sprintf("Request #%d band karein? (%s)", c.req.ID, c.req.Title)
+				if job.Role == "admin" {
+					msg = fmt.Sprintf("Cancel request #%d (%s)?", c.req.ID, c.req.Title)
+				}
+				payload := mustJSON(SendButtonsJob{ChatID: job.ChatID, UserID: job.UserID, Text: msg,
+					Rows: cancelRows(job.Role, c.buttons), Tokens: tokensOf(c.buttons)})
+				if _, err := q.OutboxEnqueue(ctx, fmt.Sprintf("cancelask:tg:%d", job.UpdateID), "tg.send_buttons", []byte(payload)); err != nil {
+					return err
+				}
+			}
+			if job.Role == "client" {
+				for _, req := range sess.started {
+					if err := r.notifyAdmin(ctx, q, fmt.Sprintf("req:%d:startednote", req.ID),
+						fmt.Sprintf("📝 The client started request #%d: %q. I'll send the confirmed spec as a GitHub issue.", req.ID, req.Title)); err != nil {
+						return err
+					}
+				}
+			}
+			if len(res.AdminNotes) == 0 && (len(sess.started) == 0 || job.Role != "client") {
 				return nil
 			}
 			admin, err := r.adminUser(ctx, q)
@@ -111,14 +155,33 @@ func (r *Runner) agentRespond(ctx context.Context, it store.OutboxItem) outcome 
 					return err
 				}
 			}
+			// The note is usually about the photos/files he just sent: copy them too
+			// (each one at most once, whatever later turns do).
+			for _, m := range currentMedia(msgs) {
+				payload := mustJSON(CopyJob{ChatID: admin.TgUserID, FromChatID: m.TgChatID, MessageID: m.TgMessageID})
+				if _, err := q.OutboxEnqueue(ctx, fmt.Sprintf("copy:msg:%d", m.ID), "tg.copy_message", []byte(payload)); err != nil {
+					return err
+				}
+			}
 			return nil
 		},
 	}
 }
 
+// currentMedia is the photos/documents the user sent since the bot's last reply.
+func currentMedia(msgs []store.Message) []store.Message {
+	var out []store.Message
+	for i := len(msgs) - 1; i >= 0 && msgs[i].Direction == "in"; i-- {
+		if m := msgs[i]; (m.Kind == "photo" || m.Kind == "document") && m.TgMessageID != 0 && m.MediaStatus != "" {
+			out = append([]store.Message{m}, out...)
+		}
+	}
+	return out
+}
+
 // conversation loads the summary and the verbatim message window, first folding older
 // messages into the summary when too many have piled up.
-func (r *Runner) conversation(ctx context.Context, job AgentJob) (string, []agent.HistMsg, error) {
+func (r *Runner) conversation(ctx context.Context, job AgentJob) (string, []store.Message, error) {
 	q := r.Store.Q()
 	summary, upto, err := q.LatestSummary(ctx, job.UserID)
 	if err != nil {
@@ -130,7 +193,7 @@ func (r *Runner) conversation(ctx context.Context, job AgentJob) (string, []agen
 	}
 	if len(msgs) > r.HistoryMax {
 		older := msgs[:len(msgs)-r.HistoryKeep]
-		newSummary, u, err := r.Agent.Summarize(ctx, summary, toHist(older))
+		newSummary, u, err := r.Agent.Summarize(ctx, summary, r.history(ctx, older))
 		r.recordUsage(ctx, job.UserID, []agent.Usage{u})
 		if err != nil {
 			// Not fatal: answer with a truncated window and try summarizing next turn.
@@ -143,28 +206,7 @@ func (r *Runner) conversation(ctx context.Context, job AgentJob) (string, []agen
 		}
 		msgs = msgs[len(msgs)-r.HistoryKeep:]
 	}
-	return summary, toHist(msgs), nil
-}
-
-func toHist(ms []store.Message) []agent.HistMsg {
-	out := make([]agent.HistMsg, 0, len(ms))
-	for _, m := range ms {
-		role := "user"
-		if m.Direction == "out" {
-			role = "assistant"
-		}
-		text := m.Text
-		switch {
-		case m.Direction == "in" && m.Kind == "voice" && m.Text != "":
-			text = "(voice) " + m.Text
-		case m.Direction == "in" && m.Kind == "voice":
-			text = "[sent a voice note that couldn't be transcribed]"
-		case m.Direction == "in" && m.Kind != "text":
-			text = fmt.Sprintf("[sent a %s, which the bot can't read yet] %s", m.Kind, m.Text)
-		}
-		out = append(out, agent.HistMsg{Role: role, Text: text})
-	}
-	return out
+	return summary, msgs, nil
 }
 
 func (r *Runner) recordUsage(ctx context.Context, userID int64, us []agent.Usage) {

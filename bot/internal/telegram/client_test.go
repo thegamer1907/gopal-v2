@@ -117,15 +117,40 @@ func TestSplitText(t *testing.T) {
 }
 
 func TestKind(t *testing.T) {
-	raw := json.RawMessage(`{}`)
 	if k := (&Message{Voice: &Voice{FileID: "f"}}).Kind(); k != "voice" {
 		t.Fatal(k)
 	}
-	if k := (&Message{Photo: &raw, Caption: "c"}).Kind(); k != "photo" {
+	m := &Message{Photo: []PhotoSize{{FileID: "s", FileSize: 10}, {FileID: "m", FileSize: 100}, {FileID: "huge", FileSize: MaxDownload + 1}}, Caption: "c"}
+	if k := m.Kind(); k != "photo" {
+		t.Fatal(k)
+	}
+	if p, ok := m.BestPhoto(); !ok || p.FileID != "m" {
+		t.Fatalf("best photo %+v", p)
+	}
+	if k := (&Message{Document: &Document{FileName: "a.pdf"}}).Kind(); k != "document" {
 		t.Fatal(k)
 	}
 	if k := (&Message{}).Kind(); k != "other" {
 		t.Fatal(k)
+	}
+}
+
+func TestCopyMessage(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/copyMessage") {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		json.NewDecoder(r.Body).Decode(&got)
+		w.Write([]byte(`{"ok":true,"result":{"message_id":77}}`))
+	}))
+	defer srv.Close()
+	id, err := NewClient(srv.URL, "TOKEN").CopyMessage(context.Background(), 1, 2, 3)
+	if err != nil || id != 77 {
+		t.Fatalf("id %d err %v", id, err)
+	}
+	if got["chat_id"] != 1.0 || got["from_chat_id"] != 2.0 || got["message_id"] != 3.0 {
+		t.Fatalf("params %v", got)
 	}
 }
 
@@ -175,5 +200,45 @@ func TestDownloadErrorNeverLeaksToken(t *testing.T) {
 	_, err := NewClient(srv.URL, tok).DownloadFile(context.Background(), "F")
 	if err == nil || strings.Contains(err.Error(), "SECRET") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestButtonsCallbacksAndClear(t *testing.T) {
+	var calls []string
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		calls, bodies = append(calls, method), append(bodies, body)
+		switch method {
+		case "sendMessage":
+			w.Write([]byte(`{"ok":true,"result":{"message_id":5}}`))
+		case "editMessageReplyMarkup":
+			w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: message is not modified"}`))
+		default:
+			w.Write([]byte(`{"ok":true,"result":true}`))
+		}
+	}))
+	defer srv.Close()
+	c, ctx := NewClient(srv.URL, "TOKEN"), context.Background()
+	id, err := c.SendButtons(ctx, 1, "pick", [][]Button{{{Text: "✅", Data: "t:abc"}}})
+	if err != nil || id != 5 {
+		t.Fatalf("%d %v", id, err)
+	}
+	kb := bodies[0]["reply_markup"].(map[string]any)["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)
+	if kb["text"] != "✅" || kb["callback_data"] != "t:abc" {
+		t.Fatalf("keyboard %v", kb)
+	}
+	if err := c.AnswerCallback(ctx, "cb1", "old"); err != nil || bodies[1]["callback_query_id"] != "cb1" || bodies[1]["text"] != "old" {
+		t.Fatalf("answer %v %v", bodies[1], err)
+	}
+	if err := c.ClearButtons(ctx, 1, 5); err != nil {
+		t.Fatalf("'not modified' must count as cleared: %v", err)
+	}
+	var u Update
+	json.Unmarshal([]byte(`{"update_id":9,"callback_query":{"id":"q","from":{"id":3},"message":{"message_id":5,"chat":{"id":1,"type":"private"}},"data":"t:abc"}}`), &u)
+	if u.CallbackQuery == nil || u.CallbackQuery.Data != "t:abc" || u.CallbackQuery.Message.MessageID != 5 {
+		t.Fatalf("callback decode %+v", u.CallbackQuery)
 	}
 }

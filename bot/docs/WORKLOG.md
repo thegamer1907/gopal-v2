@@ -4,6 +4,117 @@ Newest entry on top. Each entry covers what was done, any decisions, what was ve
 
 ---
 
+## 2026-12-01 (early) — M5 built: spec read-back → buttons → GitHub issue, plus claude.yml
+**Harshit's decisions:** bot M5 plus a minimal `claude.yml` now (CI and demo in M6); a GitHub App for auth; photos
+described in words and never uploaded (public repo); Claude Code in Actions on the subscription token.
+
+**Did:**
+- `store` migration 11: `requests`, `spec_versions`, `confirmations` (DESIGN §6), with every state through
+  `released` in the CHECK. Request/spec/token queries are in `store/requests.go`. Also `UserByID`.
+- `internal/lifecycle` (new): `Spec` (+`Missing`), and `Engine.Draft` (T1/T3; unchanged spec = no new version),
+  `Propose` (T2; re-proposing re-issues the buttons), `AskCancel`, `Tap` (T3/T4/T19, then T5 when the slot frees)
+  and `Close` (admin `/cancel`, `/done`). Every transition writes an `events` row.
+- `internal/github` (new): App JWT → installation token (found via `/repos/{repo}/installation`, cached),
+  `EnsureLabel`, `FindIssue` (body marker), `CreateIssue`, `AddLabels`, typed errors and `Retryable`. Raw REST.
+- `telegram`: `CallbackQuery`, `Button`, `SendButtons`, `AnswerCallback`, `ClearButtons` ("not modified" = OK).
+- `agent`:
+  - tools `draft_spec`, `propose_spec_for_confirmation` and `cancel_request` through a `RequestTools` interface
+  - `Turn.RequestsContext`, shown as a "Requests" section in the per-turn system block
+  - prompt: a "Change requests" section, and notify_admin narrowed to non-request matters
+  - photos go into `photo_notes`
+- `runner`:
+  - `requestSession` runs each tool's transition at once and queues the resulting messages with the reply
+  - the read-back is appended to the reply message with ✅/✏️/❌ (English labels for the admin), and spoken in
+    voice mode
+  - button taps go through the inbox transaction (`handleCallback`): answer, clear the keyboard, a fixed reply,
+    admin notes, and the issue job
+  - `gh.create_issue` ensures both labels exist, looks up the issue by marker, creates it with `from-client`, then
+    adds `ready-for-claude` separately, and tells the admin the link. Without GitHub it sends the spec to the admin.
+  - admin commands `/requests`, `/cancel <n>`, `/done <n>`
+  - Harshit hears when the client starts, confirms or drops a request, and when a queued request starts
+- Config: `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (path), `GITHUB_REPO`. Compose mounts `bot/secrets/` read-only
+  (gitignored, as is `*.pem`).
+- gopal-v2: `.github/workflows/claude.yml` (DESIGN §8.2). Verified against the action's own `action.yml` and docs:
+  `allowed_bots` needs `name[bot]`, and the action doesn't open PRs by itself, so `gh pr create` is allowed and
+  asked for. actionlint is clean.
+
+**Verified:**
+- `go vet` is clean and `go test -race ./...` is green. New tests:
+  - lifecycle: draft versions, propose guards, ✅ → building or queued, double tap, sibling buttons, an outdated
+    version, expiry, forged and stranger taps, change and cancel from the read-back, a declined cancel keeping the
+    read-back, cancel/`/done` starting the queue
+  - github: PKCS#1/#8 keys, JWT signature and claims, token caching, label/issue flow, error classes, a missing
+    installation
+  - telegram: buttons, callbacks, clear
+  - runner end to end with fakes: read-back with buttons → ✅ → issue with labels and admin link; stale tap; tap in
+    the agent's history and Requests context; ✏️ makes the old ✅ stale; admin request queued, `/done` starts it,
+    `/requests`; an issue found by marker after a "crash" is not duplicated; GitHub off → spec to the admin;
+    cancel_request → Yes; voice read-back needs Devanagari and is spoken; golden issue body
+- The dev bot was rebuilt and restarted. Migration 11 applied, and it logs "GitHub issues disabled" until the App
+  is set up.
+
+**Fixed while building:** a logged button tap showed in history as "[sent a buttons, which the bot can't read]".
+
+**Not verified:** anything on real GitHub (no App yet), the real agent following the new prompt (paid), and
+claude.yml running in Actions.
+
+**Next steps:**
+1. Harshit: the GitHub App and secrets setup (DESIGN §8.1, steps 1–5).
+2. Commit and push `claude.yml` to main, with Harshit's OK; issue events only run `main`'s workflows.
+3. Real demo: "Sales Report me total row bold karo" → read-back → ✅ → issue → claude.yml opens a PR.
+4. Then M6: webhooks, ci.yml + demo, ship.
+
+---
+
+## 2026-11-30 (late night) — M4 photos and documents built
+**Did:**
+- `internal/media`: `Classify` (before download) and `Preparer.Prepare`. Images pass through if Claude
+  takes them (≤ 3.5 MB, JPEG/PNG/WebP/GIF), otherwise ffmpeg re-encodes them to JPEG ≤ 1568 px. PDFs are
+  page-counted and capped at 20 pages / 15 MB. `.xlsx` becomes CSV-like text per sheet (excelize; 300 rows/sheet,
+  40k chars). CSV/txt must be UTF-8 (a BOM is stripped). Unreadable files get a typed `Unsupported` reason.
+- `store` migration 10: `media` table (deduped by sha256) and `messages.media_id/media_status/media_name`;
+  `OutboxEnqueueAt` (delayed jobs); `SetMessageMedia`, `AddMedia`, `MediaBySHA/ByID`. `LatestAnswerableInbound`
+  now counts fetched photos/documents. Messages now carry `At`.
+- `telegram`: typed `Photo []PhotoSize`, `Document`, `MediaGroupID`, `BestPhoto()`; `CopyMessage`.
+- `runner`: `media.fetch` job; the turn is delayed 4 s so albums or photo + "aisa chahiye" get one answer;
+  `Force` for files that arrive late; `history()` attaches the newest 5 files from the last 2 h and only
+  describes older ones; photos are copied to Harshit with a `notify_admin` note (`tg.copy_message`, once per
+  message); fixed replies for too-big files and unreadable message types.
+- `agent`: `HistMsg.Attachments` → image/document/text blocks placed before the message text; a prompt section
+  on photos and files; the trace shows attachments as one line each and never clips the system prompt (it had
+  grown past the 6,000-char trace clip).
+
+**Decisions (defaults, no user input needed):**
+- Attach window: 5 files / 2 h. PDF cap: 20 pages. Both keep repeat cost per turn small.
+- Photos go to Harshit only when the bot forwards a note, not on every photo.
+- excelize is pinned to v2.10.1: v2.11 needs Go 1.26, and the Docker build uses Go 1.25.
+
+**Verified:**
+- `go vet` is clean and `go test -race ./...` is green. New tests cover classification, PDF/xlsx/CSV/text
+  preparation, store media rows and answerability, Telegram photo/document parsing and `copyMessage`,
+  the attachment block layout, and runner flows. The runner flows are: photo+caption → image turn, album +
+  text answered once, same photo stored once, PDF/CSV, Word file (no download), too big, unreadable PDF,
+  download failing 4× → "couldn't be opened", a late photo forced through, old photos only described,
+  photo copied to admin once, and media off → fixed reply.
+- Image re-encoding (BMP 2000×1000 → JPEG 1568×784) was tested with real ffmpeg in the Docker Go 1.25 image.
+- The dev bot was rebuilt and restarted. Migration 10 applied, and `/data/media` is writable by the container user.
+
+**Not verified yet:** real photos/files from a phone through Claude (paid; Harshit tests live). iPhone HEIC
+sent as a file: the alpine ffmpeg has an HEVC decoder, but HEIC decoding is unproven. If it fails, the agent
+asks for a photo instead.
+
+**Next steps:**
+1. Harshit, from the phone:
+   - a photo of a paper bill with "aisa format chahiye", which should get a short description, a question, a
+     note to Harshit, and the photo copied to him
+   - a screenshot of the app with a question
+   - a PDF and an .xlsx
+   - an album of 2–3 photos, which should get one answer
+2. Still from M3: one long voice note.
+3. Then M5: spec read-back → GitHub issue.
+
+---
+
 ## 2026-11-30 (night) — M3 voice verified live on a phone
 **Did:** Harshit put the Sarvam key in `bot/.env`. The first key was rejected (HTTP 403 `invalid_api_key_error`)
 and was replaced; a free probe now returns 400, which means the key is accepted. The bot was recreated with voice on.

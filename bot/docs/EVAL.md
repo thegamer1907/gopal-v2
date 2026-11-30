@@ -3,6 +3,10 @@
 How the bot's answer quality is measured, what was found on 2026-11-30, and how to pick this up again.
 **Status:** paused on purpose. Harshit decided (2026-11-30) not to spend more on tuning until real usage
 produces real questions. The live bot runs **v1** (below).
+**Stale since M5 (2026-11-30):** change requests now go through `draft_spec` → read-back → ✅ button instead of
+`notify_admin`, and the prompt grew sections on photos (M4) and change requests (M5). The cases that expect
+`notify_admin` for change requests (and the judge's notify rules) need rewriting before the next paid run. The eval
+also runs without `Turn.Requests`, so it doesn't offer the request tools; give it a fake `RequestTools`.
 
 ## What it measures
 One flow: an agent turn (`agent.Respond`), which takes a question from the client or admin and returns a reply,

@@ -277,6 +277,34 @@ func TestBuildMessages(t *testing.T) {
 	}
 }
 
+func TestBuildMessagesAttachments(t *testing.T) {
+	ms, err := buildMessages([]HistMsg{
+		{Role: "user", Text: "pehle"},
+		{Role: "user", Text: "[photo]", Attachments: []Attachment{{Kind: "image", Mime: "image/png", Data: []byte("PNG")}}},
+		{Role: "user", Text: "aisa chahiye"},
+		{Role: "user", Text: "", Attachments: []Attachment{
+			{Kind: "pdf", Data: []byte("%PDF"), Title: "bill.pdf"},
+			{Kind: "text", Data: []byte("a,b"), Title: "stock.xlsx"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, _ := json.Marshal(ms)
+	bs := string(rune(92)) // backslash: JSON escapes < and > as < and >
+	js = []byte(strings.NewReplacer(bs+"u003c", "<", bs+"u003e", ">").Replace(string(js)))
+	want := `[{"content":[` +
+		`{"text":"pehle","type":"text"},` +
+		`{"source":{"data":"UE5H","media_type":"image/png","type":"base64"},"type":"image"},` +
+		`{"text":"[photo]\n\naisa chahiye","type":"text"},` +
+		`{"source":{"data":"JVBERg==","media_type":"application/pdf","type":"base64"},"title":"bill.pdf","type":"document"},` +
+		`{"text":"<file name=\"stock.xlsx\">\na,b\n</file>","type":"text"}` +
+		`],"role":"user"}]`
+	if string(js) != want {
+		t.Fatalf("got  %s\nwant %s", js, want)
+	}
+}
+
 func TestSummarize(t *testing.T) {
 	llm := &fakeLLM{responses: []string{msg("end_turn", text("Papa asked about Final Rate."))}}
 	s, u, err := newAgent(t, llm).Summarize(context.Background(), "prev", []HistMsg{{Role: "user", Text: "Final rate?"}})

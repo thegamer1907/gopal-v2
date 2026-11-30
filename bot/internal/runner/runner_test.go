@@ -16,6 +16,8 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/thegamer1907/gopal-v2/bot/internal/agent"
+	"github.com/thegamer1907/gopal-v2/bot/internal/github"
+	"github.com/thegamer1907/gopal-v2/bot/internal/lifecycle"
 	"github.com/thegamer1907/gopal-v2/bot/internal/speech"
 	"github.com/thegamer1907/gopal-v2/bot/internal/store"
 	"github.com/thegamer1907/gopal-v2/bot/internal/telegram"
@@ -37,6 +39,36 @@ type fakeTG struct {
 	actions  []string
 	voices   []SendText // SendVoice calls: Text holds the ogg bytes as a string
 	order    []string   // "text"/"voice" in send order
+
+	files     map[string][]byte // DownloadFile contents by file_id (default "OGG:<id>")
+	dlErrs    []error           // consumed one per DownloadFile call
+	downloads int
+	copies    []CopyJob
+	buttons   []SendButtonsJob // SendButtons calls (Tokens unset)
+	answered  []AnswerCallbackJob
+	cleared   []ClearButtonsJob
+}
+
+func (f *fakeTG) SendButtons(_ context.Context, chatID int64, text string, rows [][]telegram.Button) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.buttons = append(f.buttons, SendButtonsJob{ChatID: chatID, Text: text, Rows: rows})
+	f.order = append(f.order, "buttons")
+	return int64(5000 + len(f.buttons)), nil
+}
+
+func (f *fakeTG) AnswerCallback(_ context.Context, id, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answered = append(f.answered, AnswerCallbackJob{CallbackID: id, Text: text})
+	return nil
+}
+
+func (f *fakeTG) ClearButtons(_ context.Context, chatID, messageID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cleared = append(f.cleared, ClearButtonsJob{ChatID: chatID, MessageID: messageID})
+	return nil
 }
 
 func (f *fakeTG) SendVoice(_ context.Context, chatID int64, ogg []byte, seconds int) (int64, error) {
@@ -48,7 +80,25 @@ func (f *fakeTG) SendVoice(_ context.Context, chatID int64, ogg []byte, seconds 
 }
 
 func (f *fakeTG) DownloadFile(_ context.Context, fileID string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.downloads++
+	if len(f.dlErrs) > 0 {
+		err := f.dlErrs[0]
+		f.dlErrs = f.dlErrs[1:]
+		return nil, err
+	}
+	if b, ok := f.files[fileID]; ok {
+		return b, nil
+	}
 	return []byte("OGG:" + fileID), nil
+}
+
+func (f *fakeTG) CopyMessage(_ context.Context, chatID, fromChatID, messageID int64) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.copies = append(f.copies, CopyJob{ChatID: chatID, FromChatID: fromChatID, MessageID: messageID})
+	return 3000, nil
 }
 
 func (f *fakeTG) SendChatAction(_ context.Context, chatID int64, action string) error {
@@ -68,7 +118,13 @@ type fakeAgent struct {
 	notes     []string // returned as AdminNotes on the next successful turn
 	echo      bool     // set Reply.EchoTranscript
 	dev       string   // Reply.Devanagari
+	// tools are request-tool calls made on the next successful turn; their results
+	// are recorded in toolOut.
+	tools   []toolCall
+	toolOut []string
 }
+
+type toolCall struct{ name, input string }
 
 func (a *fakeAgent) Respond(_ context.Context, t agent.Turn) (agent.Result, error) {
 	a.mu.Lock()
@@ -80,6 +136,14 @@ func (a *fakeAgent) Respond(_ context.Context, t agent.Turn) (agent.Result, erro
 		a.errs = a.errs[1:]
 		return agent.Result{Usage: u}, err
 	}
+	for _, tc := range a.tools {
+		out, isErr := t.Requests.RunRequestTool(context.Background(), tc.name, []byte(tc.input))
+		if isErr {
+			out = "ERR " + out
+		}
+		a.toolOut = append(a.toolOut, out)
+	}
+	a.tools = nil
 	last := t.History[len(t.History)-1].Text
 	notes := a.notes
 	a.notes = nil
@@ -750,5 +814,590 @@ func TestTextThenVoiceBothAnswered(t *testing.T) {
 	e.cycle(e.voiceRunner(stt, &fakeTTS{}))
 	if len(e.ag.turns) != 2 || e.ag.turns[0].ReplyMode != "text" || e.ag.turns[1].ReplyMode != "voice" {
 		t.Fatalf("turns = %+v", e.ag.turns)
+	}
+}
+
+// ---- photos and documents ----
+
+const fakePNG = "\x89PNG\r\n\x1a\nfake-image-bytes"
+
+func photoUpdate(id, from int64, fileID, caption string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(
+		`{"update_id":%d,"message":{"message_id":%d,"from":{"id":%d},"chat":{"id":%d,"type":"private"},"caption":%q,`+
+			`"photo":[{"file_id":"%s-small","width":90,"height":60,"file_size":900},{"file_id":%q,"width":1280,"height":853,"file_size":90000}]}}`,
+		id, id*10, from, from, caption, fileID, fileID))
+}
+
+func docUpdate(id, from int64, fileID, name, mime string, size int64) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(
+		`{"update_id":%d,"message":{"message_id":%d,"from":{"id":%d},"chat":{"id":%d,"type":"private"},`+
+			`"document":{"file_id":%q,"file_name":%q,"mime_type":%q,"file_size":%d}}}`,
+		id, id*10, from, from, fileID, name, mime, size))
+}
+
+func (e *env) mediaRunner() *Runner {
+	r := e.runner()
+	r.MediaDir = e.t.TempDir()
+	return r
+}
+
+// settle advances the clock past MediaSettle and runs what became due.
+func (e *env) settle(r *Runner) {
+	e.t.Helper()
+	e.now = e.now.Add(5 * time.Second)
+	e.drain(r)
+}
+
+func lastTurn(t *testing.T, ag *fakeAgent) agent.Turn {
+	t.Helper()
+	if len(ag.turns) == 0 {
+		t.Fatal("no agent turn")
+	}
+	return ag.turns[len(ag.turns)-1]
+}
+
+func TestPhotoWithCaptionReachesAgentAsImage(t *testing.T) {
+	e := newEnv(t)
+	e.tg.files = map[string][]byte{"p1": []byte(fakePNG)}
+	e.tg.batches = [][]json.RawMessage{{photoUpdate(1, clientID, "p1", "aisa format chahiye")}}
+	r := e.mediaRunner()
+	e.cycle(r)
+	if len(e.ag.turns) != 0 {
+		t.Fatal("turn must wait for MediaSettle")
+	}
+	e.settle(r)
+	h := lastTurn(t, e.ag).History
+	last := h[len(h)-1]
+	if last.Text != "[photo] aisa format chahiye" || len(last.Attachments) != 1 {
+		t.Fatalf("last = %q, %d attachments", last.Text, len(last.Attachments))
+	}
+	if a := last.Attachments[0]; a.Kind != "image" || a.Mime != "image/png" || string(a.Data) != fakePNG {
+		t.Fatalf("attachment %+v", a.Kind)
+	}
+	if n := e.count("media"); n != 1 {
+		t.Fatalf("media rows = %d", n)
+	}
+	if len(e.tg.sent) != 1 || e.tg.sent[0].Text != "client: [photo] aisa format chahiye" {
+		t.Fatalf("sent %+v", e.tg.sent)
+	}
+}
+
+func TestAlbumThenTextAnsweredOnce(t *testing.T) {
+	e := newEnv(t)
+	e.tg.files = map[string][]byte{"a": []byte(fakePNG + "a"), "b": []byte(fakePNG + "b")}
+	e.tg.batches = [][]json.RawMessage{{
+		photoUpdate(1, clientID, "a", ""), photoUpdate(2, clientID, "b", ""),
+		update(3, clientID, "private", "ye dono bill dekho"),
+	}}
+	r := e.mediaRunner()
+	e.cycle(r)
+	e.settle(r)
+	if len(e.ag.turns) != 1 {
+		t.Fatalf("turns = %d, want 1", len(e.ag.turns))
+	}
+	h := e.ag.turns[0].History
+	if len(h) != 3 || h[0].Text != "[photo]" || len(h[0].Attachments) != 1 || len(h[1].Attachments) != 1 || h[2].Text != "ye dono bill dekho" {
+		t.Fatalf("history = %+v", h)
+	}
+	if len(e.tg.sent) != 1 {
+		t.Fatalf("sent %d replies", len(e.tg.sent))
+	}
+}
+
+func TestSamePhotoStoredOnce(t *testing.T) {
+	e := newEnv(t)
+	e.tg.files = map[string][]byte{"x": []byte(fakePNG), "y": []byte(fakePNG)}
+	e.tg.batches = [][]json.RawMessage{{photoUpdate(1, clientID, "x", "one")}, {photoUpdate(2, clientID, "y", "again")}}
+	r := e.mediaRunner()
+	e.cycle(r)
+	e.settle(r)
+	e.cycle(r)
+	e.settle(r)
+	if n := e.count("media"); n != 1 {
+		t.Fatalf("media rows = %d", n)
+	}
+	if len(e.ag.turns) != 2 || len(lastTurn(t, e.ag).History[2].Attachments) != 1 {
+		t.Fatalf("turns = %d", len(e.ag.turns))
+	}
+}
+
+func TestDocuments(t *testing.T) {
+	e := newEnv(t)
+	e.tg.files = map[string][]byte{"pdf": []byte("%PDF-1.4\n<< /Type /Page >>\n<< /Type /Page >>\n"), "csv": []byte("item,qty\nrice,4\n")}
+	e.tg.batches = [][]json.RawMessage{{docUpdate(1, adminID, "pdf", "bill.pdf", "application/pdf", 100)}}
+	r := e.mediaRunner()
+	e.cycle(r)
+	e.settle(r)
+	last := lastTurn(t, e.ag).History[0]
+	if last.Text != "[PDF 'bill.pdf', 2 pages]" || last.Attachments[0].Kind != "pdf" || last.Attachments[0].Title != "bill.pdf" {
+		t.Fatalf("pdf: %q %+v", last.Text, last.Attachments)
+	}
+
+	e.tg.batches = [][]json.RawMessage{{docUpdate(2, adminID, "csv", "stock.csv", "text/csv", 20)}}
+	e.cycle(r)
+	e.settle(r)
+	h := lastTurn(t, e.ag).History
+	last = h[len(h)-1]
+	if last.Text != "[text file 'stock.csv']" || last.Attachments[0].Kind != "text" || string(last.Attachments[0].Data) != "item,qty\nrice,4" {
+		t.Fatalf("csv: %q %+v", last.Text, last.Attachments)
+	}
+}
+
+func TestUnsupportedAndTooBigDocuments(t *testing.T) {
+	e := newEnv(t)
+	e.tg.batches = [][]json.RawMessage{{docUpdate(1, clientID, "w", "rates.docx",
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document", 5000)}}
+	r := e.mediaRunner()
+	e.cycle(r)
+	if e.tg.downloads != 0 || len(e.ag.turns) != 1 {
+		t.Fatalf("downloads=%d turns=%d", e.tg.downloads, len(e.ag.turns))
+	}
+	if got := e.ag.turns[0].History[0].Text; got != "[sent a Word file 'rates.docx' the bot can't open]" {
+		t.Fatalf("label %q", got)
+	}
+
+	e.tg.batches = [][]json.RawMessage{{docUpdate(2, clientID, "big", "scan.pdf", "application/pdf", telegram.MaxDownload+1)}}
+	e.cycle(r)
+	if e.tg.downloads != 0 || len(e.ag.turns) != 1 || e.tg.sent[len(e.tg.sent)-1].Text != tooBig["client"] {
+		t.Fatalf("too big: downloads=%d turns=%d sent=%+v", e.tg.downloads, len(e.ag.turns), e.tg.sent)
+	}
+}
+
+func TestUnreadableAndUndownloadablePhotos(t *testing.T) {
+	e := newEnv(t)
+	// A document claiming to be a PDF that isn't one: the agent is told it couldn't be opened.
+	e.tg.files = map[string][]byte{"bad": []byte("not a pdf")}
+	e.tg.batches = [][]json.RawMessage{{docUpdate(1, clientID, "bad", "x.pdf", "application/pdf", 9)}}
+	r := e.mediaRunner()
+	e.cycle(r)
+	e.settle(r)
+	if got := lastTurn(t, e.ag).History[0].Text; got != "[PDF 'x.pdf' couldn't be opened]" {
+		t.Fatalf("label %q", got)
+	}
+
+	// Download keeps failing: after the last attempt the agent still answers.
+	e.tg.dlErrs = []error{errors.New("net down"), errors.New("net down"), errors.New("net down"), errors.New("net down")}
+	e.tg.batches = [][]json.RawMessage{{photoUpdate(2, clientID, "p", "")}}
+	e.cycle(r)
+	for range 5 {
+		e.now = e.now.Add(time.Minute)
+		e.drain(r)
+	}
+	h := lastTurn(t, e.ag).History
+	if got := h[len(h)-1].Text; got != "[photo couldn't be opened]" {
+		t.Fatalf("label %q", got)
+	}
+}
+
+func TestLatePhotoStillAnswered(t *testing.T) {
+	e := newEnv(t)
+	e.tg.files = map[string][]byte{"p": []byte(fakePNG)}
+	e.tg.dlErrs = []error{errors.New("blip")}
+	e.tg.batches = [][]json.RawMessage{{photoUpdate(1, clientID, "p", ""), update(2, clientID, "private", "kya hua")}}
+	r := e.mediaRunner()
+	e.cycle(r) // photo download fails once; the text is answered without it
+	if len(e.ag.turns) != 1 || e.ag.turns[0].History[0].Text != "[photo, still loading: not visible yet]" {
+		t.Fatalf("turns %+v", e.ag.turns)
+	}
+	e.now = e.now.Add(time.Minute)
+	e.drain(r) // download succeeds → forced turn
+	e.settle(r)
+	if len(e.ag.turns) != 2 || len(e.ag.turns[1].History[0].Attachments) != 1 {
+		t.Fatalf("late photo not answered: %d turns", len(e.ag.turns))
+	}
+}
+
+func TestOldPhotosAreOnlyDescribed(t *testing.T) {
+	e := newEnv(t)
+	e.tg.files = map[string][]byte{"p": []byte(fakePNG)}
+	e.tg.batches = [][]json.RawMessage{{photoUpdate(1, clientID, "p", "bill")}}
+	r := e.mediaRunner()
+	e.cycle(r)
+	e.settle(r)
+	e.now = e.now.Add(3 * time.Hour)
+	e.tg.batches = [][]json.RawMessage{{update(2, clientID, "private", "aur?")}}
+	e.cycle(r)
+	h := lastTurn(t, e.ag).History
+	if h[0].Text != "[earlier photo, no longer attached] bill" || len(h[0].Attachments) != 0 {
+		t.Fatalf("old photo: %q, %d attachments", h[0].Text, len(h[0].Attachments))
+	}
+}
+
+func TestNoteToAdminCarriesThePhotoOnce(t *testing.T) {
+	e := newEnv(t)
+	e.tg.files = map[string][]byte{"p": []byte(fakePNG)}
+	e.ag.notes = []string{"Wants a bill format like the photo"}
+	e.tg.batches = [][]json.RawMessage{{photoUpdate(1, clientID, "p", "aisa bill chahiye")}}
+	r := e.mediaRunner()
+	e.cycle(r)
+	e.settle(r)
+	if len(e.tg.copies) != 1 || e.tg.copies[0] != (CopyJob{ChatID: adminID, FromChatID: clientID, MessageID: 10}) {
+		t.Fatalf("copies %+v", e.tg.copies)
+	}
+	// A later note in the same burst doesn't copy it again.
+	e.ag.notes = []string{"He is waiting"}
+	e.tg.batches = [][]json.RawMessage{{update(2, clientID, "private", "kab tak?")}}
+	e.cycle(r)
+	if len(e.tg.copies) != 1 {
+		t.Fatalf("copied again: %+v", e.tg.copies)
+	}
+}
+
+func TestMediaOffGetsFixedReply(t *testing.T) {
+	e := newEnv(t)
+	e.tg.batches = [][]json.RawMessage{{photoUpdate(1, clientID, "p", "")}}
+	e.cycle(e.runner()) // no MediaDir
+	if len(e.ag.turns) != 0 || len(e.tg.sent) != 1 || e.tg.sent[0].Text != notYet["client"] {
+		t.Fatalf("turns=%d sent=%+v", len(e.ag.turns), e.tg.sent)
+	}
+}
+
+// ---- change requests (M5) ----
+
+type fakeIssues struct {
+	mu      sync.Mutex
+	issues  []github.Issue
+	labels  map[int64][]string
+	ensured []string
+	creates int
+	err     error
+}
+
+func (f *fakeIssues) EnsureLabel(_ context.Context, l github.Label) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ensured = append(f.ensured, l.Name)
+	return f.err
+}
+
+func (f *fakeIssues) FindIssue(_ context.Context, label, marker string) (github.Issue, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, is := range f.issues {
+		if strings.Contains(is.Body, marker) {
+			return is, true, nil
+		}
+	}
+	return github.Issue{}, false, f.err
+}
+
+func (f *fakeIssues) CreateIssue(_ context.Context, title, body string, labels []string) (github.Issue, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return github.Issue{}, f.err
+	}
+	f.creates++
+	is := github.Issue{Number: int64(100 + len(f.issues)), URL: fmt.Sprintf("https://github.com/o/r/issues/%d", 100+len(f.issues)), Body: "# " + title + "\n" + body}
+	f.issues = append(f.issues, is)
+	return is, nil
+}
+
+func (f *fakeIssues) AddLabels(_ context.Context, n int64, labels ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.labels == nil {
+		f.labels = map[int64][]string{}
+	}
+	f.labels[n] = append(f.labels[n], labels...)
+	return nil
+}
+
+const fullSpec = `{"title":"Bold total row on Sales Report","problem":"Total is hard to see","desired_behavior":"Show the total row in bold",` +
+	`"acceptance_criteria":["Sales Report's total row is bold"],"out_of_scope":[],"client_quotes":["total wali line mota karo"],"photo_notes":""}`
+
+func callbackUpdate(id, from int64, chatID, msgID int64, data string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(
+		`{"update_id":%d,"callback_query":{"id":"cb%d","from":{"id":%d},"message":{"message_id":%d,"chat":{"id":%d,"type":"private"}},"data":%q}}`,
+		id, id, from, msgID, chatID, data))
+}
+
+// buttonData finds a button's callback data by its label prefix in the last keyboard sent.
+func (e *env) buttonData(label string) string {
+	e.t.Helper()
+	if len(e.tg.buttons) == 0 {
+		e.t.Fatal("no buttons sent")
+	}
+	for _, row := range e.tg.buttons[len(e.tg.buttons)-1].Rows {
+		for _, b := range row {
+			if strings.HasPrefix(b.Text, label) {
+				return b.Data
+			}
+		}
+	}
+	e.t.Fatalf("no %q button", label)
+	return ""
+}
+
+func (e *env) requestRunner(gh IssueClient) *Runner {
+	r := e.runner()
+	if gh != nil {
+		r.GitHub = gh
+	}
+	return r
+}
+
+func (e *env) sentTo(chat int64) []string {
+	var out []string
+	for _, s := range e.tg.sent {
+		if s.ChatID == chat {
+			out = append(out, s.Text)
+		}
+	}
+	return out
+}
+
+// proposeAsClient runs a client turn in which the agent drafts and proposes.
+func (e *env) proposeAsClient(r *Runner, updateID int64, text string) {
+	e.t.Helper()
+	e.ag.tools = []toolCall{{"draft_spec", fullSpec}, {"propose_spec_for_confirmation", `{"readback":"Sales Report me total wali line bold ho jayegi.","readback_devanagari":""}`}}
+	e.tg.batches = [][]json.RawMessage{{update(updateID, clientID, "private", text)}}
+	e.cycle(r)
+}
+
+func TestRequestReadbackTapCreatesIssue(t *testing.T) {
+	e := newEnv(t)
+	gh := &fakeIssues{}
+	r := e.requestRunner(gh)
+	e.proposeAsClient(r, 1, "total wali line mota karo")
+
+	if !strings.HasPrefix(e.ag.toolOut[0], "Saved request #1, spec v1") || !strings.HasPrefix(e.ag.toolOut[1], "Request #1 v1 will be read back") {
+		t.Fatalf("tool results %q", e.ag.toolOut)
+	}
+	// One message: the reply line, then the read-back, with buttons.
+	if len(e.tg.buttons) != 1 || e.tg.buttons[0].ChatID != clientID ||
+		e.tg.buttons[0].Text != "client: total wali line mota karo\n\nSales Report me total wali line bold ho jayegi." {
+		t.Fatalf("buttons %+v", e.tg.buttons)
+	}
+	if got := e.sentTo(adminID); len(got) != 1 || !strings.HasPrefix(got[0], "📝 The client started request #1") {
+		t.Fatalf("admin got %q", got)
+	}
+	if !strings.Contains(e.ag.turns[0].RequestsContext, "No open requests") {
+		t.Fatalf("context before: %q", e.ag.turns[0].RequestsContext)
+	}
+
+	// ✅ tap.
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, clientID, clientID, 5001, e.buttonData("✅"))}}
+	e.cycle(r)
+	req, _ := e.s.Q().RequestByID(context.Background(), 1)
+	if req.State != "building" || req.IssueNumber != 100 || req.IssueURL == "" {
+		t.Fatalf("request %+v", req)
+	}
+	if gh.creates != 1 || !strings.Contains(gh.issues[0].Body, "<!-- gopal-bot:request=1 spec=1 -->") ||
+		strings.Join(gh.labels[100], ",") != "ready-for-claude" || strings.Join(gh.ensured, ",") != "from-client,ready-for-claude" {
+		t.Fatalf("github %+v labels %v ensured %v", gh.issues, gh.labels, gh.ensured)
+	}
+	if len(e.tg.answered) != 1 || len(e.tg.cleared) != 1 || e.tg.cleared[0].MessageID != 5001 {
+		t.Fatalf("answered %v cleared %v", e.tg.answered, e.tg.cleared)
+	}
+	if got := e.sentTo(clientID); got[len(got)-1] != tapReplies["client"]["building"] {
+		t.Fatalf("client got %q", got)
+	}
+	admin := e.sentTo(adminID)
+	if len(admin) != 3 || !strings.HasPrefix(admin[1], "✅ The client confirmed request #1") || !strings.HasPrefix(admin[2], "🔗 Issue #100 for request #1") {
+		t.Fatalf("admin got %q", admin)
+	}
+
+	// Tapping again (or any button of that read-back): stale toast, nothing else happens.
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(3, clientID, clientID, 5001, e.buttonData("❌"))}}
+	e.cycle(r)
+	if gh.creates != 1 || e.tg.answered[1].Text != tapReplies["client"]["stale"] {
+		t.Fatalf("stale tap: creates=%d answered=%v", gh.creates, e.tg.answered)
+	}
+	// The tap is in the conversation for the agent.
+	e.tg.batches = [][]json.RawMessage{{update(4, clientID, "private", "kya hua?")}}
+	e.cycle(r)
+	turn := lastTurn(t, e.ag)
+	if !strings.Contains(turn.RequestsContext, `#1 "Bold total row on Sales Report" (the client's): being built`) {
+		t.Fatalf("context: %q", turn.RequestsContext)
+	}
+	found := false
+	for _, h := range turn.History {
+		found = found || h.Text == "[tapped ✅ confirm on request #1]"
+	}
+	if !found {
+		t.Fatalf("tap missing from history: %+v", turn.History)
+	}
+}
+
+func TestChangeTapAndOutdatedButtons(t *testing.T) {
+	e := newEnv(t)
+	gh := &fakeIssues{}
+	r := e.requestRunner(gh)
+	e.proposeAsClient(r, 1, "total bold karo")
+	ok := e.buttonData("✅")
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, clientID, clientID, 5001, e.buttonData("✏️"))}}
+	e.cycle(r)
+	if req, _ := e.s.Q().RequestByID(context.Background(), 1); req.State != "draft" {
+		t.Fatalf("state %s", req.State)
+	}
+	if got := e.sentTo(clientID); got[len(got)-1] != tapReplies["client"]["spec_change"] {
+		t.Fatalf("client got %q", got)
+	}
+	// The ✅ of that read-back no longer works.
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(3, clientID, clientID, 5001, ok)}}
+	e.cycle(r)
+	if gh.creates != 0 || e.tg.answered[len(e.tg.answered)-1].Text != tapReplies["client"]["stale"] {
+		t.Fatal("outdated ✅ worked")
+	}
+}
+
+func TestQueueThenDoneStartsNext(t *testing.T) {
+	e := newEnv(t)
+	gh := &fakeIssues{}
+	r := e.requestRunner(gh)
+	e.proposeAsClient(r, 1, "pehla kaam")
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, clientID, clientID, 5001, e.buttonData("✅"))}}
+	e.cycle(r)
+	// The admin proposes their own request and confirms it: it queues.
+	e.ag.tools = []toolCall{{"draft_spec", strings.Replace(fullSpec, "Bold total row", "Admin tweak", 1)}, {"propose_spec_for_confirmation", `{"readback":"Admin tweak.","readback_devanagari":""}`}}
+	e.tg.batches = [][]json.RawMessage{{update(3, adminID, "private", "please add X")}}
+	e.cycle(r)
+	if e.tg.buttons[1].Rows[0][0].Text != "✅ Build it" {
+		t.Fatalf("admin buttons %+v", e.tg.buttons[1].Rows)
+	}
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(4, adminID, adminID, 5002, e.buttonData("✅"))}}
+	e.cycle(r)
+	if req, _ := e.s.Q().RequestByID(context.Background(), 2); req.State != "queued" || gh.creates != 1 {
+		t.Fatalf("second request %+v creates %d", req, gh.creates)
+	}
+	// /done on #1 → #2 starts and gets its issue.
+	e.tg.batches = [][]json.RawMessage{{update(5, adminID, "private", "/done 1")}}
+	e.cycle(r)
+	req2, _ := e.s.Q().RequestByID(context.Background(), 2)
+	if req2.State != "building" || req2.IssueNumber != 101 || gh.creates != 2 {
+		t.Fatalf("after /done: %+v creates %d", req2, gh.creates)
+	}
+	admin := e.sentTo(adminID)
+	if !slicesContain(admin, "Request #1 is now released. Starting #2 \"Admin tweak on Sales Report\" next.") {
+		t.Fatalf("admin got %q", admin)
+	}
+	// /requests lists what's open.
+	e.tg.batches = [][]json.RawMessage{{update(6, adminID, "private", "/requests")}}
+	e.cycle(r)
+	if got := e.sentTo(adminID); !strings.HasPrefix(got[len(got)-1], "#2 building: Admin tweak on Sales Report (spec v1)\n   https://github.com/o/r/issues/101") {
+		t.Fatalf("/requests: %q", got[len(got)-1])
+	}
+	if len(e.ag.turns) != 2 {
+		t.Fatalf("admin commands must not reach the agent: %d turns", len(e.ag.turns))
+	}
+}
+
+func slicesContain(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestIssueCreationIsIdempotent(t *testing.T) {
+	e := newEnv(t)
+	// The issue was created before a crash, but its number was never recorded.
+	gh := &fakeIssues{issues: []github.Issue{{Number: 42, URL: "u42", Body: "x\n<!-- gopal-bot:request=1 spec=1 -->"}}}
+	r := e.requestRunner(gh)
+	e.proposeAsClient(r, 1, "kaam")
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, clientID, clientID, 5001, e.buttonData("✅"))}}
+	e.cycle(r)
+	req, _ := e.s.Q().RequestByID(context.Background(), 1)
+	if gh.creates != 0 || req.IssueNumber != 42 || strings.Join(gh.labels[42], ",") != "ready-for-claude" {
+		t.Fatalf("creates=%d req=%+v labels=%v", gh.creates, req, gh.labels)
+	}
+}
+
+func TestIssueWithoutGitHubGoesToAdmin(t *testing.T) {
+	e := newEnv(t)
+	r := e.requestRunner(nil)
+	e.proposeAsClient(r, 1, "kaam")
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, clientID, clientID, 5001, e.buttonData("✅"))}}
+	e.cycle(r)
+	admin := e.sentTo(adminID)
+	last := admin[len(admin)-1]
+	if !strings.HasPrefix(last, "⚠️ GitHub isn't configured") || !strings.Contains(last, "Show the total row in bold") {
+		t.Fatalf("admin got %q", last)
+	}
+}
+
+func TestCancelRequestAndStrangerTap(t *testing.T) {
+	e := newEnv(t)
+	r := e.requestRunner(&fakeIssues{})
+	e.proposeAsClient(r, 1, "kaam")
+	// A stranger replaying the token does nothing.
+	data := e.buttonData("✅")
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, strangerID, strangerID, 5001, data)}}
+	e.cycle(r)
+	if req, _ := e.s.Q().RequestByID(context.Background(), 1); req.State != "spec_pending_ok" || len(e.tg.answered) != 0 {
+		t.Fatalf("stranger tap: %+v", req)
+	}
+	e.ag.tools = []toolCall{{"cancel_request", `{"request_id":1}`}}
+	e.tg.batches = [][]json.RawMessage{{update(3, clientID, "private", "rehne do ye")}}
+	e.cycle(r)
+	if e.tg.buttons[len(e.tg.buttons)-1].Text != "Request #1 band karein? (Bold total row on Sales Report)" {
+		t.Fatalf("cancel ask %+v", e.tg.buttons)
+	}
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(4, clientID, clientID, 5002, e.buttonData("Haan"))}}
+	e.cycle(r)
+	if req, _ := e.s.Q().RequestByID(context.Background(), 1); req.State != "cancelled" {
+		t.Fatalf("state %s", req.State)
+	}
+	if got := e.sentTo(adminID); !strings.HasPrefix(got[len(got)-1], "❌ The client dropped request #1") {
+		t.Fatalf("admin got %q", got)
+	}
+}
+
+func TestVoiceProposalNeedsDevanagariAndIsSpoken(t *testing.T) {
+	e := newEnv(t)
+	stt := &fakeSTT{texts: map[string]string{"OGG:v": "total bold karo"}}
+	tts := &fakeTTS{}
+	r := e.voiceRunner(stt, tts)
+	e.ag.dev = "ठीक है।"
+	e.ag.tools = []toolCall{{"draft_spec", fullSpec},
+		{"propose_spec_for_confirmation", `{"readback":"Total bold hoga.","readback_devanagari":""}`},
+		{"propose_spec_for_confirmation", `{"readback":"Total bold hoga.","readback_devanagari":"टोटल बोल्ड होगा।"}`}}
+	e.tg.batches = [][]json.RawMessage{{voiceUpdate(1, clientID, "v", 4)}}
+	e.cycle(r)
+	if !strings.HasPrefix(e.ag.toolOut[1], "ERR Not done: reply mode is voice") {
+		t.Fatalf("tool out %q", e.ag.toolOut)
+	}
+	if len(tts.said) != 1 || tts.said[0] != "hi-IN|ठीक है। टोटल बोल्ड होगा।" {
+		t.Fatalf("spoke %q", tts.said)
+	}
+	if strings.Join(e.tg.order, ",") != "voice,buttons,text" { // voice, read-back with buttons, admin note
+		t.Fatalf("order %v", e.tg.order)
+	}
+}
+
+func TestIssueBodyGolden(t *testing.T) {
+	got := IssueBody(12, 3, "the client", lifecycle.Spec{
+		Title: "T", Problem: "Total is hard to read", DesiredBehavior: "Bold total row",
+		AcceptanceCriteria: []string{"Total row is bold", "Other rows unchanged"}, OutOfScope: []string{"PDF export"},
+		ClientQuotes: []string{"total mota karo", "baaki same"}, PhotoNotes: "A paper bill with the total in a box.",
+	})
+	want := `## Request #12 (from the client via gopal-bot, spec v3)
+
+**Problem:** Total is hard to read
+
+**What it should do:** Bold total row
+
+### Acceptance criteria
+- [ ] Total row is bold
+- [ ] Other rows unchanged
+
+### Out of scope
+- PDF export
+
+### The client's words (as received; voice notes are speech-to-text and may contain mistakes)
+> total mota karo
+>
+> baaki same
+
+### From the photos sent (described in words; photos aren't uploaded because this repo is public)
+A paper bill with the total in a box.
+
+<!-- gopal-bot:request=12 spec=3 -->
+`
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }

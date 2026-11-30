@@ -54,6 +54,18 @@ func (r *Runner) execute(ctx context.Context, it store.OutboxItem) error {
 		o = r.transcribe(ctx, it)
 	case "tg.send_voice":
 		o = r.sendVoice(ctx, it)
+	case "media.fetch":
+		o = r.fetchMedia(ctx, it)
+	case "tg.copy_message":
+		o = r.copyMessage(ctx, it)
+	case "tg.send_buttons":
+		o = r.sendButtons(ctx, it)
+	case "tg.answer_callback":
+		o = r.answerCallback(ctx, it)
+	case "tg.clear_buttons":
+		o = r.clearButtons(ctx, it)
+	case "gh.create_issue":
+		o = r.createIssue(ctx, it)
 	default:
 		o = outcome{err: fmt.Errorf("%w %q", errUnknownKind, it.Kind), permanent: true}
 	}

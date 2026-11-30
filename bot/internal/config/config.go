@@ -32,6 +32,11 @@ type Config struct {
 	TTSModel        string // default bulbul:v4-flash
 	TTSSpeaker      string // default simran_enhi_customer (model-specific, case-sensitive)
 	VoiceMaxSeconds int    // longer voice notes are rejected (default 300)
+
+	// GitHub App (M5). Empty AppID: no issues are created; confirmed specs go to the admin.
+	GitHubAppID   string
+	GitHubKeyPath string // PEM file of the App's private key (secret)
+	GitHubRepo    string // owner/name, default thegamer1907/gopal-v2
 }
 
 const (
@@ -54,6 +59,9 @@ func Load(getenv func(string) string) (Config, error) {
 		STTMode:         orDefault(getenv("SARVAM_STT_MODE"), "codemix"),
 		TTSModel:        orDefault(getenv("SARVAM_TTS_MODEL"), "bulbul:v4-flash"),
 		TTSSpeaker:      orDefault(getenv("SARVAM_TTS_SPEAKER"), "simran_enhi_customer"),
+		GitHubAppID:     strings.TrimSpace(getenv("GITHUB_APP_ID")),
+		GitHubKeyPath:   strings.TrimSpace(getenv("GITHUB_APP_PRIVATE_KEY")),
+		GitHubRepo:      orDefault(getenv("GITHUB_REPO"), "thegamer1907/gopal-v2"),
 	}
 	switch c.STTMode {
 	case "codemix", "transcribe", "translit", "verbatim":
@@ -67,6 +75,12 @@ func Load(getenv func(string) string) (Config, error) {
 		errs = append(errs, errors.New("ANTHROPIC_API_KEY is required"))
 	}
 	var perr error
+	if c.GitHubAppID != "" && c.GitHubKeyPath == "" {
+		errs = append(errs, errors.New("GITHUB_APP_PRIVATE_KEY (path to the App's .pem) is required with GITHUB_APP_ID"))
+	}
+	if strings.Count(c.GitHubRepo, "/") != 1 {
+		errs = append(errs, errors.New("GITHUB_REPO must be owner/name"))
+	}
 	if c.MaxIterations, perr = strconv.Atoi(orDefault(getenv("AGENT_MAX_ITERATIONS"), "8")); perr != nil || c.MaxIterations < 1 || c.MaxIterations > 20 {
 		errs = append(errs, errors.New("AGENT_MAX_ITERATIONS must be an integer from 1 to 20"))
 	}

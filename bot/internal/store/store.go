@@ -102,6 +102,13 @@ func (q *Q) UpsertUser(ctx context.Context, tgUserID int64, role, name string) (
 }
 
 // UserByTgID returns sql.ErrNoRows (wrapped) when the user is not allowlisted.
+func (q *Q) UserByID(ctx context.Context, id int64) (User, error) {
+	var u User
+	err := q.ex.QueryRowContext(ctx, `SELECT id, tg_user_id, role, name FROM users WHERE id = ?`, id).
+		Scan(&u.ID, &u.TgUserID, &u.Role, &u.Name)
+	return u, err
+}
+
 func (q *Q) UserByTgID(ctx context.Context, tgUserID int64) (User, error) {
 	var u User
 	err := q.ex.QueryRowContext(ctx, `SELECT id, tg_user_id, role, name FROM users WHERE tg_user_id = ?`, tgUserID).
@@ -182,9 +189,18 @@ type OutboxItem struct {
 // OutboxEnqueue schedules a side effect to run as soon as possible. inserted is false
 // when the idempotency key already exists (the effect was already scheduled).
 func (q *Q) OutboxEnqueue(ctx context.Context, key, kind string, payload []byte) (inserted bool, err error) {
+	return q.OutboxEnqueueAt(ctx, key, kind, payload, time.Time{})
+}
+
+// OutboxEnqueueAt is OutboxEnqueue with a not-before time (zero = now).
+func (q *Q) OutboxEnqueueAt(ctx context.Context, key, kind string, payload []byte, at time.Time) (inserted bool, err error) {
 	now := q.ms()
+	next := now
+	if !at.IsZero() && at.UnixMilli() > now {
+		next = at.UnixMilli()
+	}
 	res, err := q.ex.ExecContext(ctx, `INSERT INTO outbox(idempotency_key, kind, payload, next_attempt_at, created_at)
-		VALUES (?,?,?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`, key, kind, payload, now, now)
+		VALUES (?,?,?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`, key, kind, payload, next, now)
 	if err != nil {
 		return false, err
 	}
@@ -247,9 +263,13 @@ type Message struct {
 	TgMessageID int64 // 0 = unknown
 	Kind        string
 	Text        string // for voice: the transcript (empty until transcribed)
-	FileID      string // Telegram file_id of a voice note
+	FileID      string // Telegram file_id of a voice note, photo or document
 	VoiceSecs   int
 	Lang        string // detected language of a transcript (hi-IN, en-IN, …)
+	MediaID     int64  // media.id once a photo/document is fetched (0 = none)
+	MediaStatus string // "" | pending | ready | failed | unsupported
+	MediaName   string // document file name, or why it couldn't be read
+	At          time.Time // created_at; set on read
 }
 
 // AddMessage logs a message and returns its row id.
@@ -258,9 +278,13 @@ func (q *Q) AddMessage(ctx context.Context, m Message) (int64, error) {
 	if m.TgMessageID != 0 {
 		msgID = m.TgMessageID
 	}
+	var mediaID any
+	if m.MediaID != 0 {
+		mediaID = m.MediaID
+	}
 	res, err := q.ex.ExecContext(ctx, `INSERT INTO messages(user_id, direction, tg_chat_id, tg_message_id, kind, text,
-		tg_file_id, voice_seconds, lang, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		m.UserID, m.Direction, m.TgChatID, msgID, m.Kind, m.Text, m.FileID, m.VoiceSecs, m.Lang, q.ms())
+		tg_file_id, voice_seconds, lang, media_id, media_status, media_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.UserID, m.Direction, m.TgChatID, msgID, m.Kind, m.Text, m.FileID, m.VoiceSecs, m.Lang, mediaID, m.MediaStatus, m.MediaName, q.ms())
 	if err != nil {
 		return 0, err
 	}
@@ -285,11 +309,15 @@ func (q *Q) MessagesAfter(ctx context.Context, userID, afterID int64) ([]Message
 	return out, rows.Err()
 }
 
-const msgCols = `id, user_id, direction, tg_chat_id, COALESCE(tg_message_id,0), kind, text, tg_file_id, voice_seconds, lang`
+const msgCols = `id, user_id, direction, tg_chat_id, COALESCE(tg_message_id,0), kind, text, tg_file_id, voice_seconds, lang,
+	COALESCE(media_id,0), media_status, media_name, created_at`
 
 func scanMessage(r interface{ Scan(...any) error }) (Message, error) {
 	var m Message
-	err := r.Scan(&m.ID, &m.UserID, &m.Direction, &m.TgChatID, &m.TgMessageID, &m.Kind, &m.Text, &m.FileID, &m.VoiceSecs, &m.Lang)
+	var at int64
+	err := r.Scan(&m.ID, &m.UserID, &m.Direction, &m.TgChatID, &m.TgMessageID, &m.Kind, &m.Text, &m.FileID, &m.VoiceSecs, &m.Lang,
+		&m.MediaID, &m.MediaStatus, &m.MediaName, &at)
+	m.At = time.UnixMilli(at)
 	return m, err
 }
 
@@ -305,14 +333,66 @@ func (q *Q) SetTranscript(ctx context.Context, id int64, text, lang string) erro
 }
 
 // LatestAnswerableInbound is the id of the user's newest incoming message the agent
-// can answer: text, or a voice note that has been transcribed (0 if none). Used to
-// decide whether an agent job has been superseded by a newer one (whose job will
-// see this message in its history).
+// can answer: text, a voice note that has been transcribed, or a photo/document that
+// has been fetched (or found unreadable) (0 if none). Used to decide whether an agent
+// job has been superseded by a newer one (whose job will see this message in its history).
 func (q *Q) LatestAnswerableInbound(ctx context.Context, userID int64) (int64, error) {
 	var id sql.NullInt64
 	err := q.ex.QueryRowContext(ctx, `SELECT MAX(id) FROM messages WHERE user_id = ? AND direction = 'in'
-		AND kind IN ('text','voice') AND text <> ''`, userID).Scan(&id)
+		AND ((kind IN ('text','voice') AND text <> '')
+		  OR (kind IN ('photo','document') AND media_status IN ('ready','failed','unsupported')))`, userID).Scan(&id)
 	return id.Int64, err
+}
+
+// SetMessageMedia records the outcome of fetching a message's photo/document.
+func (q *Q) SetMessageMedia(ctx context.Context, id, mediaID int64, status, name string) error {
+	var mid any
+	if mediaID != 0 {
+		mid = mediaID
+	}
+	_, err := q.ex.ExecContext(ctx, `UPDATE messages SET media_id = ?, media_status = ?,
+		media_name = CASE WHEN ? <> '' THEN ? ELSE media_name END WHERE id = ?`, mid, status, name, name, id)
+	return err
+}
+
+// ---- media ----
+
+type Media struct {
+	ID        int64
+	SHA256    string
+	Kind      string // image | pdf | sheet | text
+	Mime      string
+	FileName  string
+	Bytes     int64
+	Pages     int
+	LocalPath string // relative to the media directory
+}
+
+const mediaCols = `id, sha256, kind, mime, file_name, bytes, pages, local_path`
+
+func scanMedia(r interface{ Scan(...any) error }) (Media, error) {
+	var m Media
+	err := r.Scan(&m.ID, &m.SHA256, &m.Kind, &m.Mime, &m.FileName, &m.Bytes, &m.Pages, &m.LocalPath)
+	return m, err
+}
+
+// MediaBySHA returns the media row for a file hash (sql.ErrNoRows if none).
+func (q *Q) MediaBySHA(ctx context.Context, sha string) (Media, error) {
+	return scanMedia(q.ex.QueryRowContext(ctx, `SELECT `+mediaCols+` FROM media WHERE sha256 = ?`, sha))
+}
+
+func (q *Q) MediaByID(ctx context.Context, id int64) (Media, error) {
+	return scanMedia(q.ex.QueryRowContext(ctx, `SELECT `+mediaCols+` FROM media WHERE id = ?`, id))
+}
+
+// AddMedia inserts a media row, or returns the existing one with the same sha256.
+func (q *Q) AddMedia(ctx context.Context, m Media) (Media, error) {
+	_, err := q.ex.ExecContext(ctx, `INSERT INTO media(sha256, kind, mime, file_name, bytes, pages, local_path, created_at)
+		VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING`, m.SHA256, m.Kind, m.Mime, m.FileName, m.Bytes, m.Pages, m.LocalPath, q.ms())
+	if err != nil {
+		return Media{}, err
+	}
+	return q.MediaBySHA(ctx, m.SHA256)
 }
 
 // ---- summaries ----
@@ -396,7 +476,7 @@ func (q *Q) SetSetting(ctx context.Context, key, value string) error {
 // Count is a small helper for tests and diagnostics; table must be a fixed literal.
 func (q *Q) Count(ctx context.Context, table string) (int, error) {
 	switch table {
-	case "users", "inbox", "outbox", "messages", "events", "settings", "llm_usage", "summaries":
+	case "users", "inbox", "outbox", "messages", "events", "settings", "llm_usage", "summaries", "media", "requests", "spec_versions", "confirmations":
 	default:
 		return 0, fmt.Errorf("unknown table %q", table)
 	}

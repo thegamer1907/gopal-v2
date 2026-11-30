@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/thegamer1907/gopal-v2/bot/internal/media"
 	"github.com/thegamer1907/gopal-v2/bot/internal/store"
 	"github.com/thegamer1907/gopal-v2/bot/internal/telegram"
 )
@@ -26,6 +27,9 @@ type AgentJob struct {
 	MessageID int64  `json:"message_id"` // messages.id of the inbound message that triggered it
 	UpdateID  int64  `json:"update_id"`
 	ReplyMode string `json:"reply_mode,omitempty"` // text | voice (voice in → voice + text out)
+	// Force answers even if newer messages exist (a photo that only arrived after
+	// retries, which the newer messages' turns didn't see).
+	Force bool `json:"force,omitempty"`
 }
 
 // ProcessInbox handles pending inbox items in arrival order. Each item's handling and
@@ -82,11 +86,16 @@ var greeting = map[string]string{
 	"admin":  "Hi Harshit. Ask me anything about gopal-v2: I answer from its docs and source.",
 }
 
-// Fixed replies for inputs the bot can't handle (yet): photos/documents arrive in M4;
-// voice is handled when a speech provider is configured.
+// Fixed reply for inputs the bot can't read at all (video, sticker, location, an audio
+// file…). Voice is handled when a speech provider is configured.
 var notYet = map[string]string{
-	"client": "Abhi main likha hua message aur voice note samajh pata hoon. Photo aur file samajhne ki suvidha jaldi aa rahi hai — tab tak bol kar ya likh kar bata dijiye.",
-	"admin":  "Text and voice only for now: photos/documents arrive in M4 (voice needs SARVAM_API_KEY).",
+	"client": "Maaf kijiye, ye main nahi dekh pata. Aap likh kar, bol kar (voice note), photo ya PDF/Excel bhej sakte hain.",
+	"admin":  "Can't read that kind of message. Text, voice notes, photos, PDFs, Excel/CSV and text files work.",
+}
+
+var tooBig = map[string]string{
+	"client": "Ye file bahut badi hai (20 MB se zyada), main ise khol nahi pata. Kripya chhoti file ya photo bhejiye.",
+	"admin":  "File too big for the Bot API (over 20 MB).",
 }
 
 var voiceOff = map[string]string{
@@ -104,9 +113,12 @@ func (r *Runner) handleTelegram(ctx context.Context, q *store.Q, it store.InboxI
 	if err := json.Unmarshal(it.Payload, &u); err != nil {
 		return false, fmt.Errorf("decode update: %w", err)
 	}
+	if u.CallbackQuery != nil {
+		return r.handleCallback(ctx, q, u.UpdateID, u.CallbackQuery)
+	}
 	m := u.Message
 	if m == nil || m.From == nil {
-		return false, nil // other update types (button taps) arrive in M5
+		return false, nil
 	}
 	if m.Chat.Type != "private" {
 		r.Log.Info("ignoring non-private chat", "chat_type", m.Chat.Type, "update_id", u.UpdateID)
@@ -132,9 +144,23 @@ func (r *Runner) handleTelegram(ctx context.Context, q *store.Q, it store.InboxI
 	if m.Voice != nil {
 		in.Text, in.FileID, in.VoiceSecs = "", m.Voice.FileID, m.Voice.Duration // text = transcript, filled in later
 	}
+	fetch := r.mediaFetch(m, &in)
 	msgID, err := q.AddMessage(ctx, in)
 	if err != nil {
 		return false, err
+	}
+	agentJob := AgentJob{UserID: user.ID, ChatID: m.Chat.ID, Role: role, MessageID: msgID, UpdateID: u.UpdateID}
+
+	switch in.MediaStatus {
+	case "pending":
+		fetch.AgentJob = agentJob
+		return q.OutboxEnqueue(ctx, fmt.Sprintf("media:tg:%d", u.UpdateID), "media.fetch", []byte(mustJSON(fetch)))
+	case "unsupported":
+		// The agent explains (it has the caption, if any, and the conversation).
+		return q.OutboxEnqueue(ctx, fmt.Sprintf("agent:tg:%d", u.UpdateID), "agent.respond", []byte(mustJSON(agentJob)))
+	case "too_big":
+		payload := mustJSON(SendText{ChatID: m.Chat.ID, UserID: user.ID, Text: tooBig[role]})
+		return q.OutboxEnqueue(ctx, fmt.Sprintf("toobig:tg:%d", u.UpdateID), "tg.send_message", []byte(payload))
 	}
 
 	if m.Voice != nil && r.Voice != nil {
@@ -154,12 +180,49 @@ func (r *Runner) handleTelegram(ctx context.Context, q *store.Q, it store.InboxI
 		payload := mustJSON(SendText{ChatID: m.Chat.ID, UserID: user.ID, Text: reply})
 		return q.OutboxEnqueue(ctx, fmt.Sprintf("notyet:tg:%d", u.UpdateID), "tg.send_message", []byte(payload))
 	}
+	if role == "admin" && strings.HasPrefix(strings.TrimSpace(text), "/") {
+		if handled, err := r.adminCommand(ctx, q, u.UpdateID, user, m.Chat.ID, text); handled || err != nil {
+			return handled, err
+		}
+	}
 	if strings.HasPrefix(strings.TrimSpace(text), "/start") {
 		payload := mustJSON(SendText{ChatID: m.Chat.ID, UserID: user.ID, Text: greeting[role]})
 		return q.OutboxEnqueue(ctx, fmt.Sprintf("start:tg:%d", u.UpdateID), "tg.send_message", []byte(payload))
 	}
-	job := mustJSON(AgentJob{UserID: user.ID, ChatID: m.Chat.ID, Role: role, MessageID: msgID, UpdateID: u.UpdateID})
-	return q.OutboxEnqueue(ctx, fmt.Sprintf("agent:tg:%d", u.UpdateID), "agent.respond", []byte(job))
+	return q.OutboxEnqueue(ctx, fmt.Sprintf("agent:tg:%d", u.UpdateID), "agent.respond", []byte(mustJSON(agentJob)))
+}
+
+// mediaFetch decides, before downloading, what happens to a photo/document: sets the
+// message's media fields and returns the fetch job (AgentJob filled in by the caller)
+// when in.MediaStatus is "pending".
+func (r *Runner) mediaFetch(m *telegram.Message, in *store.Message) FetchJob {
+	if m.Kind() != "photo" && m.Kind() != "document" {
+		return FetchJob{}
+	}
+	if r.MediaDir == "" {
+		return FetchJob{} // media not configured: falls through to the fixed reply
+	}
+	if m.Kind() == "photo" {
+		p, ok := m.BestPhoto()
+		if !ok {
+			in.MediaStatus = "too_big"
+			return FetchJob{}
+		}
+		in.FileID, in.MediaStatus = p.FileID, "pending"
+		return FetchJob{FileID: p.FileID, Kind: media.Image}
+	}
+	d := m.Document
+	in.FileID, in.MediaName = d.FileID, d.FileName
+	kind, _ := media.Classify(d.MimeType, d.FileName)
+	switch {
+	case kind == "":
+		in.MediaStatus = "unsupported"
+	case d.FileSize > telegram.MaxDownload:
+		in.MediaStatus = "too_big"
+	default:
+		in.MediaStatus = "pending"
+	}
+	return FetchJob{FileID: d.FileID, Kind: kind, Name: d.FileName}
 }
 
 func mustJSON(v any) string {

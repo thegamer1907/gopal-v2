@@ -118,6 +118,47 @@ Ogg-wrapped?" question. Telegram needs ≤ 1 MB for a voice bubble (about 5 min 
 ffmpeg is a runtime dependency: it's in the Docker image, and voice turns itself off with a warning if it's missing.
 Voice is also off with no `SARVAM_API_KEY`; voice notes then get "abhi voice note nahi sun pa raha, likh kar bhejiye".
 
+## 4a. Photos and documents (built in M4, 2026-11-30)
+
+**What the agent can read** (`internal/media`):
+
+| Sent as | Read as | Limits |
+|---|---|---|
+| Telegram photo | image block (Telegram's JPEG, largest size ≤ 20 MB) | — |
+| image file (JPEG/PNG/WebP/GIF) | image block, as is | ≤ 3.5 MB raw; bigger, or HEIC/BMP/TIFF → ffmpeg re-encodes to JPEG ≤ 1568 px |
+| PDF | document block | ≤ 20 pages (counted from `/Type /Page`), ≤ 15 MB |
+| Excel `.xlsx`/`.xlsm` | text, every sheet as comma-separated rows (excelize v2.10.1) | ≤ 300 rows per sheet, 40k chars |
+| CSV / `.txt` | text | UTF-8, 40k chars |
+| anything else (Word, old `.xls`, video, zip…) | not read; the agent says so and asks for a photo/PDF | — |
+| over 20 MB | fixed "too big" reply, no download | Bot API limit |
+
+Video, stickers, audio files and locations get a fixed "can't see that" reply.
+
+**Flow:**
+1. A photo/document becomes a `messages` row (kind `photo`/`document`, caption as text, `media_status`
+   `pending`) and a `media.fetch` outbox job. Unsupported types go straight to an agent turn
+   (`media_status unsupported`); too-big files get a fixed reply (`too_big`).
+2. `media.fetch` downloads the file, hashes it (sha256), and prepares it. Then it writes it to
+   `<data>/media/<sha256><ext>` and adds a `media` row; the same file sent twice is stored once.
+   An unreadable file is marked `failed`. If the download still fails after 4 attempts, it is
+   marked `failed` too. Either way the turn still runs and the agent says it couldn't open it.
+3. The agent turn is scheduled **4 s later** (`MediaSettle`). Albums, and a photo followed by
+   "aisa chahiye" (typed or spoken), are therefore answered once by the newest message's turn. Superseding
+   counts a fetched photo/document as answerable. A file that only arrived after retries is answered
+   anyway (`Force`), because the newer turns ran without it.
+4. History: the newest **5** photos/files sent in the last **2 h** are attached (image/document/text
+   blocks before the message's text, with a marker like `[photo]` or `[PDF 'bill.pdf', 3 pages]`).
+   Older ones appear only as `[earlier photo, no longer attached]`, so they don't cost tokens every turn.
+5. If the turn calls `notify_admin` for the client, the photos/files he sent since the bot's last reply
+   are **copied to Harshit's chat** (`copyMessage`, at most once per message), so the note arrives with
+   the picture it's about.
+
+**Cost:** a phone photo is about 1.6k input tokens (about $0.003 on Sonnet 5.5, less when cached). It is
+re-sent on each turn while it is in the 5-photo/2-hour window. A 20-page PDF is far more (tens of thousands of tokens),
+which is why the page cap is low.
+
+Not done yet: files are kept forever (no cleanup), and the GitHub privacy question for bill photos is M5 (§8.3, D5).
+
 ## 5. Intake agent
 
 ### 5.1 Loop
@@ -150,8 +191,9 @@ engine, and usage accounting.
    gopal-v2 clone (~70 KB ≈ 18k tokens). Larger docs (DECISIONS, WORKLOG, DATA_MODEL) and code via tools.
 3. Rolling summary of older conversation (same model, effort `low`). When more than 40 messages have piled up
    since the last summary, all but the newest 20 are folded into it (`summaries` table).
-4. Last 20–40 messages verbatim (transcripts, not audio; photos as image blocks only for the
-   current turn + those attached to the active request's draft).
+4. Last 20–40 messages verbatim (transcripts, not audio). Photos/files: the newest 5 from the last
+   2 h are attached as blocks, older ones only described (§4a). From M5, add the ones attached to
+   the active request's draft.
 5. Active request record + queue (state, spec version, PR link, last CI result) as a
    mid-conversation `system` message.
 6. The user's new message (+ "voice transcript, confidence 0.82, lang hi-IN" annotation).
@@ -166,7 +208,18 @@ Read-only (any role):
 | `read_repo_file` | `{path: string, start_line?: int, end_line?: int}` | text (≤400 lines; path must be inside the clone, no `.git`, no secrets) |
 | `get_request_status` | `{request_id?: int}` | state, spec, PR, checks summary, queue — **plain-language fields only, never raw logs/code diff** |
 
-Draft/propose (client or admin; these only **request** transitions — the engine decides):
+Draft/propose (client or admin; these only **request** transitions — the engine decides). **Built in M5:**
+`draft_spec` (fields `title, problem, desired_behavior, acceptance_criteria, out_of_scope, client_quotes,
+photo_notes`), `propose_spec_for_confirmation` (`readback`, `readback_devanagari`) and `cancel_request`
+(`request_id`). The status comes from a **Requests** section in the per-turn system block, not from a
+`get_request_status` tool; it lists every open request, plus the full spec of the user's own open one.
+- **Timing:** each tool runs its transition at once, in its own transaction.
+- **Messages:** what a tool causes is queued with the turn's reply. The read-back is appended to the reply message
+  and carries the buttons. In voice mode it is spoken too, and the Devanagari read-back is required.
+- **Admin:** when the client starts a request, Harshit gets "📝 The client started request #n", with any photos
+  just sent.
+- **Retries:** a retried turn is safe, because an unchanged draft makes no new version and a repeated proposal only
+  re-issues the buttons.
 
 | Tool | Input | Effect |
 |---|---|---|
@@ -217,7 +270,14 @@ Admin-only slash commands (parsed in code, not by the model): `/status`, `/pause
 
 Target schema below. **Built so far (`internal/store/migrate.go`):** M1 added `users`, `inbox`, `outbox`,
 `messages` (core columns only; the voice, media and request columns come later as additive ALTERs), `events`
-and `settings`. M2 added `llm_usage` and `summaries`. All timestamps are **Unix milliseconds (INTEGER)**. The Telegram long-poll offset is kept in
+and `settings`. M2 added `llm_usage` and `summaries`. M3 (migration 9) added `messages.tg_file_id`,
+`voice_seconds`, `lang`. M4 (migration 10) added `media` (`id, sha256 UNIQUE, kind
+image|pdf|sheet|text, mime, file_name, bytes, pages, local_path, github_url, created_at`) and
+`messages.media_id`, `media_status` (pending|ready|failed|unsupported|too_big), `media_name`. M5 (migration 11)
+added `requests` (with every state through `released` in its CHECK, so M6 needs no table rebuild; `spec_version`,
+`issue_number`, `issue_url`, `queued_at`), `spec_versions` (spec JSON + `readback` + `readback_devanagari`) and
+`confirmations` (token PK, kind, `bound_to`, the message carrying it, `expires_at`, `used_at/used_by`). The
+PR/SHA/demo columns arrive in M6. All timestamps are **Unix milliseconds (INTEGER)**. The Telegram long-poll offset is kept in
 `settings` under `telegram.offset`.
 
 ```sql
@@ -275,6 +335,16 @@ settings(key PK, value)   -- paused, daily token budget, tts speaker, etc.
 on `building`/`shipping`/`releasing`, not a separate state (so recovery is just clearing the flag).
 (*`queued` only if D2 = backlog.)
 
+**Built in M5 (`internal/lifecycle`, 2026-11-30):** T1–T5 and T19 below, plus admin `/done <n>` (closes a request
+in the build slot as `released`, a stand-in until M6 ships for real), `/cancel <n>` and `/requests`.
+- **Tokens:** 16 random bytes, base64url, sent as `t:<token>` callback data, valid 7 days. They are bound to the spec
+  version (read-back) or to `state:<state>` (cancel prompt).
+- **Taps:** a tap runs in the inbox transaction, so it applies exactly once. It is logged in the conversation
+  (`[tapped ✅ confirm on request #1]`); the bot answers the callback and clears the keyboard.
+- **Stale taps:** used, expired, outdated or unknown buttons get a "Ye button purana hai" toast, and their keyboard
+  is cleared. Taps from strangers are ignored.
+- **Cancel prompt:** "Nahi" only closes that prompt; an open read-back keeps its buttons.
+
 ### 7.2 Transitions (every one is a function in `internal/lifecycle` with a unit test)
 
 | # | From | Event | Guards (code-enforced) | To | Effects |
@@ -318,57 +388,89 @@ Any event not in this table for the current state is **logged and ignored** (e.g
 ### 8.1 GitHub App `gopal-bot`
 - Installed on `thegamer1907/gopal-v2` only. Permissions: Contents **RW** (merge, tags), Issues **RW**,
   Pull requests **RW**, Actions **R** (artifacts, run status), Checks **R**, Metadata **R**.
-- Events: `issues`, `issue_comment`, `pull_request`, `workflow_run`, `release`.
-- Auth: RS256 JWT (app ID as `iss`, ~10 min) → `POST /app/installations/{id}/access_tokens` (1 h);
-  cache, refresh at 55 min. Don't assume 40-char tokens (new `ghs_…` format rolling out since 2026-04).
-- Library: `google/go-github` + `bradleyfalzon/ghinstallation` (or hand-rolled JWT; tiny).
+- Events (M6): `issues`, `issue_comment`, `pull_request`, `workflow_run`, `release`. Webhook off until then.
+- Auth: RS256 JWT (app ID as `iss`, 9 min) → `GET /repos/{repo}/installation` (found once) →
+  `POST /app/installations/{id}/access_tokens` (1 h). The token is cached and refreshed 5 min before expiry. Don't assume 40-char tokens.
+- **Built in M5** (`internal/github`): hand-rolled, raw REST like the Telegram client, with no go-github dependency.
+  `EnsureLabel`, `FindIssue` (by body marker), `CreateIssue`, `AddLabels`, and typed `APIError` + `Retryable`.
+  Config: `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (path to the .pem, in `bot/secrets/`, mounted read-only at
+  `/secrets`), `GITHUB_REPO`. Without `GITHUB_APP_ID`, confirmed specs are sent to the admin on Telegram instead.
+
+**Created 2026-11-30:** the App is **`gopal-v2-bot`** (bot login `gopal-v2-bot[bot]`), installed on gopal-v2 only
+(selected repos). A read-only check confirmed its permissions (contents/issues/pull_requests write, actions/checks
+read), and the bot logs "GitHub issues enabled".
+
+**Setup (Harshit, once):**
+1. GitHub → Settings → Developer settings → GitHub Apps → New GitHub App. Name: `gopal-bot` (names are
+   global; if it's taken, pick another; the bot login is then `<slug>[bot]`). Homepage: the repo URL. Webhook: untick
+   *Active* for now. Repository permissions: Contents, Issues and Pull requests **Read and write**; Actions and Checks
+   **Read**. Install on: only this account.
+2. Note the **App ID**, then *Generate a private key*, which downloads a .pem file.
+3. *Install App* → only `gopal-v2`.
+4. Bot: save the .pem as `bot/secrets/github-app.pem`, set `GITHUB_APP_ID` in `bot/.env`, then `make up`.
+5. Repo → Settings → Secrets and variables → Actions: secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`),
+   secret `GOPAL_BOT_PRIVATE_KEY` (the .pem contents), variable `GOPAL_BOT_APP_ID`, variable `GOPAL_BOT_LOGIN`
+   (e.g. `gopal-bot[bot]`).
+6. `claude.yml` must be on `main` (issue events run the default branch's workflows), so it has to be committed and pushed first.
 - **Actions done with an installation token DO trigger workflows** (unlike `GITHUB_TOKEN`) — required
   for label → `claude.yml` and tag push → `build-windows.yml`.
 
-### 8.2 Required changes on the gopal-v2 side (to verify against `docs/AUTOMATION.md` when it lands)
-1. **`claude.yml`: `allowed_bots: gopal-bot`** (the App's bot login, without `[bot]`? — **VERIFY** exact
-   format). claude-code-action ignores all bot actors by default, so without this the label and every
-   `@claude` comment from the bot are silently dropped.
-2. **The PR opened by `claude.yml` must be created with an App/PAT token, not `GITHUB_TOKEN`** — otherwise
-   `ci.yml` never runs on it (no demo, no checks). Using the Claude GitHub App or gopal-bot's token in
-   that workflow fixes it.
-3. **Stable markers in Claude's final comment**, e.g. `<!-- for-client:start -->…<!-- for-client:end -->`
-   and `<!-- for-harshit:start -->…`. Parsing a heading "For the client" works but is fragile.
+### 8.2 Required changes on the gopal-v2 side
+**Status (M5, 2026-11-30):** there was no Claude Code automation in gopal-v2, only `build-windows.yml`. M5 adds
+`.github/workflows/claude.yml` (uncommitted). It uses `anthropics/claude-code-action@v1` in interactive mode:
+- **Triggers:** the label `ready-for-claude` on an issue, or `@claude` in a comment.
+- **Login:** the subscription token (`claude_code_oauth_token`).
+- **GitHub token:** gopal-bot's App token from `actions/create-github-app-token@v3`.
+- **Bot access:** `allowed_bots: ${{ vars.GOPAL_BOT_LOGIN }}`.
+- **Tools:** an `--allowedTools` list (go/npm test and build, `gh pr create/view/edit`, read-only git).
+- **CI rules** via `--append-system-prompt`: implement the spec only; open a PR with `Closes #n`; never push main or merge;
+  run `npm test && npm run build` and `go vet/test ./internal/...` (no app or browser in CI); additive migrations only;
+  never touch `bot/` or `.github/`; ask on the issue instead of guessing; end the PR body with marked
+  *For the client* / *For Harshit* sections.
+Linted with actionlint. It is not yet run on GitHub; that needs the App and secrets, and the file on `main`.
+1. **`allowed_bots`** takes the bot login **with** `[bot]` (docs example: `dependabot[bot]`). That is why it's
+   a repo variable. Allowed bots skip the write-access check, so list only ours, never `*`.
+2. **The PR is created with the App token, not `GITHUB_TOKEN`**, so `ci.yml` (M6) runs on it. The action
+   doesn't open PRs by default (it pushes a branch and links one), so `gh pr create` is allowed and asked for.
+   M6 note: a PR authored by our App counts as "author without write access" for `restrict_untrusted_prs`, which
+   blocks test runs on `@claude` PR comments. Set it to `false` for our own bot's PRs when wiring M6.
+3. **Stable markers in the PR body:** `<!-- for-client:start -->…<!-- for-client:end -->` and
+   `<!-- for-harshit:start -->…<!-- for-harshit:end -->` (asked for in claude.yml's instructions).
 4. **Label** `needs-human-review` also applied when a PR touches `bot/` or `.github/`.
 5. Issue template expectation: Claude reads images from the issue body (see 8.3).
 6. Optionally `paths-ignore: bot/**` for `e2e-demo` so bot-only PRs don't burn minutes.
 
-### 8.3 Photos on issues — **open problem**
-There is **no REST/GraphQL API to upload issue attachments.** `gh … --attach` (gh ≥ 2.99, 2026-09)
-does it, but GitHub documents it only for OAuth/classic-PAT tokens. Options, in order of preference:
-1. Spike `gh issue create --attach` with the App installation token. If it works → done.
-2. Commit images to an orphan branch `bot-attachments` in gopal-v2 via the Contents API
-   (`attachments/<req>/<sha256>.jpg`) and embed `https://raw.githubusercontent.com/...` in the issue
-   body. Works with the App token; Claude can `git fetch origin bot-attachments` or read the URL.
-3. Use Harshit's fine-grained PAT only for attachment uploads.
-Decide after the M5 spike.
+### 8.3 Photos on issues — **decided 2026-11-30: describe, never upload**
+The repository is public, and bill photos show customer names, GST numbers and amounts. So photos are **never
+uploaded**. The agent writes what matters in them (layout, columns, totals) into the spec's `photo_notes`, which
+becomes the issue's "From the photos sent" section. The photos themselves reach Harshit on Telegram (copied with the
+"request started" note). The upload options (`gh --attach`, an orphan branch, a PAT) are therefore moot.
 
-### 8.4 Issue body template (English spec)
+### 8.4 Issue body template (English spec) — built (`runner.IssueBody`, golden-tested)
 ```
-## Request (from client via gopal-bot, req #12, spec v3)
-<problem / desired behavior>
+## Request #12 (from the client via gopal-bot, spec v3)
+
+**Problem:** …
+
+**What it should do:** …
 
 ### Acceptance criteria
 - [ ] …
 
 ### Out of scope
+- …
+
+### The client's words (as received; voice notes are speech-to-text and may contain mistakes)
+> total mota karo
+
+### From the photos sent (described in words; photos aren't uploaded because this repo is public)
 …
-
-### Client's words (original)
-> मुझे बिल में …   (transcript, verbatim)
-
-### Attachments
-![photo 1](…)
 
 <!-- gopal-bot:request=12 spec=3 -->
 ```
 Title: `[bot] <title>`. Labels: `from-client`, then `ready-for-claude` (added in a second call so the
-`labeled` event fires after the body is final).
+`labeled` event fires after the body is final). Both labels are created if missing. Crash-safe: before creating,
+the job looks for an issue labelled `from-client` whose body contains `<!-- gopal-bot:request=12 `.
 
 ### 8.5 Demo detection
 `demo ready(sha)` = a `workflow_run` (ci.yml, `head_sha == sha`, conclusion `success`, all of
@@ -400,9 +502,9 @@ Artifact: `GET /repos/{o}/{r}/actions/runs/{run}/artifacts?name=demo` → `GET �
   `TELEGRAM_ADMIN_ID`, `ANTHROPIC_API_KEY`, `SARVAM_API_KEY`, `GITHUB_APP_ID`,
   `GITHUB_APP_PRIVATE_KEY` (PEM path), `GITHUB_WEBHOOK_SECRET`, `GITHUB_INSTALLATION_ID`.
 - Both webhook endpoints verify signatures before writing to inbox; constant-time compare.
-- **Public repo:** issue bodies (Dad's quoted words + photos) and the bot's code are public. Photos of
-  real bills may show customer names, GSTINs, and amounts → the bot asks before attaching a photo
-  ("Ye photo GitHub pe jayegi, theek hai?" via button). See D5.
+- **Public repo:** issue bodies (Dad's quoted words) and the bot's code are public. Photos are never uploaded,
+  only described (§8.3). The draft_spec tool and the prompt tell the agent to keep customer names, phone/GST numbers
+  and amounts out of specs.
 - Prompt-injection surface: GitHub comments (anyone can comment on a public repo) — only comments by
   allowlisted actors are read, and they enter the agent as quoted data.
 
@@ -419,6 +521,13 @@ Region: see D4.
 (summaries and the client-summary rewrite run at effort `low`; no Haiku). D4 = **deferred**: build and run
 locally first, **dockerized from M1** so hosting later is lift-and-shift (Compose works the same on a laptop
 or a VPS). Still open: D0 (monorepo, assumed yes) and the D5 list.
+
+**Answered 2026-11-30 (M5):**
+- **Order:** bot M5 plus a minimal `claude.yml` in gopal-v2 now. CI and the demo pipeline come in M6.
+- **GitHub auth:** a GitHub App (its own identity; webhooks in M6), not a personal token.
+- **Photos:** described in words, never uploaded (public repo, §8.3).
+- **Claude Code in Actions:** runs on the Claude **subscription** (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`),
+  not a per-token API key.
 
 **D0 — Monorepo (`gopal-v2/bot/`)** *(your suggestion)*. Recommend **yes**, as a separate Go module, with the
 `bot/`+`.github/` ship guard (§7.3) and `bot-v*` tags for bot releases (don't match `build-windows.yml`'s `v*`).

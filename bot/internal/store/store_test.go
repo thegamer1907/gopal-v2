@@ -216,3 +216,37 @@ func TestSettings(t *testing.T) {
 		t.Fatalf("got %q %v", v, ok)
 	}
 }
+
+func TestMediaRowsAndAnswerable(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	q := s.Q()
+	u, _ := q.UpsertUser(ctx, 1, "client", "P")
+	m1, _ := q.AddMessage(ctx, Message{UserID: u.ID, Direction: "in", TgChatID: 1, Kind: "text", Text: "hi"})
+	photo, _ := q.AddMessage(ctx, Message{UserID: u.ID, Direction: "in", TgChatID: 1, Kind: "photo", FileID: "f", MediaStatus: "pending"})
+	if id, _ := q.LatestAnswerableInbound(ctx, u.ID); id != m1 {
+		t.Fatalf("pending photo must not be answerable yet: %d", id)
+	}
+	a, err := q.AddMedia(ctx, Media{SHA256: "abc", Kind: "image", Mime: "image/jpeg", Bytes: 10, LocalPath: "abc.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := q.AddMedia(ctx, Media{SHA256: "abc", Kind: "image", Mime: "image/jpeg", Bytes: 10, LocalPath: "abc.jpg"})
+	if err != nil || b.ID != a.ID {
+		t.Fatalf("same sha must return the same row: %d vs %d (%v)", a.ID, b.ID, err)
+	}
+	if err := q.SetMessageMedia(ctx, photo, a.ID, "ready", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := q.MessageByID(ctx, photo)
+	if got.MediaID != a.ID || got.MediaStatus != "ready" || got.At.IsZero() {
+		t.Fatalf("message %+v", got)
+	}
+	if id, _ := q.LatestAnswerableInbound(ctx, u.ID); id != photo {
+		t.Fatalf("ready photo must be answerable: %d", id)
+	}
+	big, _ := q.AddMessage(ctx, Message{UserID: u.ID, Direction: "in", TgChatID: 1, Kind: "document", MediaStatus: "too_big"})
+	if id, _ := q.LatestAnswerableInbound(ctx, u.ID); id == big {
+		t.Fatal("a too-big file gets a fixed reply, not a turn, so it must not supersede")
+	}
+}

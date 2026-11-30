@@ -1296,3 +1296,18 @@ have to re-litigate.
   5-minute cache would mostly miss. Sonnet is half Opus's price.
 - **Revisit if:** Hindi or answer quality is poor. `ANTHROPIC_MODEL=claude-opus-5-5` switches back with no code change.
   Details: `bot/docs/DESIGN.md` D3.
+
+### 2026-11-30 — Claude Code builds confirmed requests via `.github/workflows/claude.yml`
+- **Decision:** add `claude.yml` (anthropics/claude-code-action@v1). When gopal-bot labels an issue
+  `ready-for-claude`, or someone comments `@claude`, Claude Code implements the spec on a branch and opens a PR.
+  - **Login:** it runs on the Claude **subscription** (`CLAUDE_CODE_OAUTH_TOKEN`), not a per-token API key.
+  - **GitHub token:** it acts with the **gopal-bot GitHub App's** token, so its PRs trigger other workflows and
+    the bot is allowed to start it.
+  - **CI rules:** in CI, Claude may commit to its branch and must open a PR, but must never push to `main`, tag
+    or merge. It must never touch `bot/` or `.github/`, uses additive migrations only, and asks on the issue
+    instead of guessing.
+- **Photos:** bill photos are **never uploaded** to issues (this repo is public, and they show customer names,
+  GST numbers and amounts). The bot describes what matters in words instead.
+- **Why:** gopal-v2 had no automation for issues. A GitHub App gives the bot its own identity, and M6 needs its
+  webhooks. The subscription keeps build cost flat.
+- **Not yet:** `ci.yml` and the demo-screenshot pipeline (bot M6). Details: `bot/docs/DESIGN.md` §8.

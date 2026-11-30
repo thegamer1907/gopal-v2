@@ -2,3 +2,5 @@
 data/
 docs/
 /gopal-bot
+secrets/
+*.pem

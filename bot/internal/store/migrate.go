@@ -111,6 +111,66 @@ var migrations = []migration{
 	{9, `ALTER TABLE messages ADD COLUMN tg_file_id TEXT NOT NULL DEFAULT '';
 	ALTER TABLE messages ADD COLUMN voice_seconds INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE messages ADD COLUMN lang TEXT NOT NULL DEFAULT '';`},
+	// M4: photos and documents. One media row per distinct file (sha256 of the bytes
+	// downloaded from Telegram); the prepared file the agent sees lives on disk at
+	// <data>/media/<local_path>. media_status on the message: pending (being fetched),
+	// ready, failed (couldn't be read), unsupported (type the bot can't read).
+	{10, `CREATE TABLE media (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		sha256     TEXT NOT NULL UNIQUE,
+		kind       TEXT NOT NULL CHECK (kind IN ('image','pdf','sheet','text')),
+		mime       TEXT NOT NULL,
+		file_name  TEXT NOT NULL DEFAULT '',
+		bytes      INTEGER NOT NULL,
+		pages      INTEGER NOT NULL DEFAULT 0,
+		local_path TEXT NOT NULL,
+		github_url TEXT,
+		created_at INTEGER NOT NULL
+	);
+	ALTER TABLE messages ADD COLUMN media_id INTEGER REFERENCES media(id);
+	ALTER TABLE messages ADD COLUMN media_status TEXT NOT NULL DEFAULT '';
+	ALTER TABLE messages ADD COLUMN media_name TEXT NOT NULL DEFAULT '';`},
+	// M5: change requests (DESIGN §7). spec_version is the current version; each version
+	// is kept. confirmations are the button tokens (callback_data), bound to a spec
+	// version (later: a head SHA). The state list already includes M6's states, since
+	// CHECK constraints can't be changed in place in SQLite.
+	{11, `CREATE TABLE requests (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		state        TEXT NOT NULL CHECK (state IN ('draft','spec_pending_ok','queued','building','demo_sent',
+		                                          'shipping','releasing','released','cancelled')),
+		created_by   INTEGER NOT NULL REFERENCES users(id),
+		title        TEXT NOT NULL DEFAULT '',
+		spec_version INTEGER NOT NULL DEFAULT 0,
+		issue_number INTEGER,
+		issue_url    TEXT NOT NULL DEFAULT '',
+		queued_at    INTEGER,
+		created_at   INTEGER NOT NULL,
+		updated_at   INTEGER NOT NULL,
+		closed_at    INTEGER
+	);
+	CREATE INDEX requests_state ON requests(state);
+	CREATE TABLE spec_versions (
+		id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+		request_id          INTEGER NOT NULL REFERENCES requests(id),
+		version             INTEGER NOT NULL,
+		spec                TEXT NOT NULL,
+		readback            TEXT NOT NULL DEFAULT '',
+		readback_devanagari TEXT NOT NULL DEFAULT '',
+		created_at          INTEGER NOT NULL,
+		UNIQUE (request_id, version)
+	);
+	CREATE TABLE confirmations (
+		token         TEXT PRIMARY KEY,
+		request_id    INTEGER NOT NULL REFERENCES requests(id),
+		kind          TEXT NOT NULL CHECK (kind IN ('spec_ok','spec_change','ship_ok','ship_change','cancel_ok','cancel_no')),
+		bound_to      TEXT NOT NULL,
+		tg_chat_id    INTEGER NOT NULL DEFAULT 0,
+		tg_message_id INTEGER NOT NULL DEFAULT 0,
+		expires_at    INTEGER NOT NULL,
+		used_at       INTEGER,
+		used_by       INTEGER
+	);
+	CREATE INDEX confirmations_request ON confirmations(request_id);`},
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {

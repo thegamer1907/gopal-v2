@@ -47,7 +47,7 @@ REST duration limit; check whether `opus` output is Ogg-wrapped; pick a speaker.
 **Tests:** chunking/concat (with a fake ffmpeg runner + one real-ffmpeg integration test behind a
 build tag); voice-in ⇒ voice+text out, text-in ⇒ text out; TTS failure degrades to text.
 
-## M4 — Photos and documents
+## M4 — Photos and documents 🔨 built 2026-11-30 (real-phone check pending; see WORKLOG and DESIGN §4a)
 **Build:** `media` table, download ≤20 MB, dedupe by sha256; photos as image blocks for the current
 turn; PDFs as document blocks; Excel → CSV text via a small parser (`excelize`) for the agent;
 attach media ids to drafts.
@@ -56,7 +56,7 @@ and asks a sensible clarifying question.
 **Tests:** media dedupe; oversized file → polite refusal; image only re-sent while relevant
 (token budget); Excel→CSV conversion.
 
-## M5 — Spec read-back → GitHub issue
+## M5 — Spec read-back → GitHub issue 🔨 built 2026-11-30 (needs the GitHub App + secrets, and claude.yml on main, before the real demo; see WORKLOG and DESIGN §8.1)
 **Build:** `requests`, `spec_versions`, `confirmations` tables; `internal/lifecycle` T1–T5, T19 (cancel
 for pre-issue states); `draft_spec` / `propose_spec_for_confirmation` / `cancel_request` tools; buttons
 with opaque tokens; GitHub App auth + `CreateIssue` + labels; issue template (§8.4); attachment upload

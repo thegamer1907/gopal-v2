@@ -9,6 +9,8 @@ services:
       DATA_DIR: /data
     volumes:
       - botdata:/data
+      # GitHub App private key (M5): put the .pem in bot/secrets/ (gitignored).
+      - ./secrets:/secrets:ro
     restart: unless-stopped
     stop_grace_period: 20s
 

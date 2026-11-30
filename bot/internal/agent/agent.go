@@ -6,6 +6,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,8 +41,41 @@ type Agent struct {
 
 // HistMsg is one prior message, oldest first. Role: "user" | "assistant".
 type HistMsg struct {
-	Role string
-	Text string
+	Role        string
+	Text        string
+	Attachments []Attachment // user messages only; sent to the model before Text
+}
+
+// Attachment is a photo or file the model should see with a message.
+type Attachment struct {
+	Kind  string // image | pdf | text
+	Mime  string // image/jpeg|png|gif|webp for images
+	Data  []byte // image or PDF bytes, or the extracted text
+	Title string // e.g. "stock.xlsx"; shown with text/PDF attachments
+}
+
+// block converts an attachment to a content block.
+func (a Attachment) block() anthropic.BetaContentBlockParamUnion {
+	switch a.Kind {
+	case "image":
+		return anthropic.NewBetaImageBlock(anthropic.BetaBase64ImageSourceParam{
+			Data: base64.StdEncoding.EncodeToString(a.Data), MediaType: anthropic.BetaBase64ImageSourceMediaType(a.Mime)})
+	case "pdf":
+		b := anthropic.NewBetaDocumentBlock(anthropic.BetaBase64PDFSourceParam{Data: base64.StdEncoding.EncodeToString(a.Data)})
+		if a.Title != "" {
+			b.OfDocument.Title = anthropic.String(a.Title)
+		}
+		return b
+	default:
+		return anthropic.NewBetaTextBlock(fmt.Sprintf("<file name=%q>\n%s\n</file>", a.Title, a.Data))
+	}
+}
+
+func (a Attachment) traceLine() string {
+	if a.Kind == "text" {
+		return fmt.Sprintf("[attached %s %q, %d chars]", a.Kind, a.Title, len(a.Data))
+	}
+	return fmt.Sprintf("[attached %s %s, %d bytes]", a.Kind, a.Title, len(a.Data))
 }
 
 type Turn struct {
@@ -50,6 +84,10 @@ type Turn struct {
 	History   []HistMsg // must end with the user's new message(s)
 	ReplyMode string    // "text" (M2) | "voice" (M3)
 	Now       time.Time
+	// Requests runs the change-request tools (M5); nil = tools not offered.
+	Requests RequestTools
+	// RequestsContext describes the open/queued/active requests for the system prompt.
+	RequestsContext string
 }
 
 type Usage struct {
@@ -84,8 +122,8 @@ type TraceTurn struct {
 }
 
 func (res *Result) trace(role, name, content string) {
-	const max = 6000 // keep traces readable; big file reads are clipped
-	if len(content) > max {
+	const max = 6000 // keep traces readable; big file reads are clipped (the system prompt never is)
+	if len(content) > max && role != "system" {
 		content = content[:max] + "\n…[clipped]"
 	}
 	res.Trace = append(res.Trace, TraceTurn{Role: role, Name: name, Content: content})
@@ -149,20 +187,27 @@ func (a *Agent) Respond(ctx context.Context, t Turn) (Result, error) {
 		// for every turn and user, and the client's messages are spread out, so a 5-minute
 		// cache would mostly miss. A 1h write costs 2× input once; each hit costs 0.1×.
 		{Text: digest, CacheControl: anthropic.BetaCacheControlEphemeralParam{TTL: anthropic.BetaCacheControlEphemeralTTLTTL1h}},
-		{Text: dynamicBlock(t.UserRole, t.Summary, mode, t.Now)},
+		{Text: dynamicBlock(t.UserRole, t.Summary, mode, t.Now, t.RequestsContext)},
 	}, anthropic.BetaOutputConfigEffortLow)
 	p.Tools = toolDefs()
+	if t.Requests != nil {
+		p.Tools = append(requestToolDefs(), p.Tools...)
+	}
 	p.Messages = msgs
 
 	var res Result
 	res.trace("system", "", systemPrompt+"\n\n[app documentation digest: "+fmt.Sprint(len(digest))+" chars, elided]\n\n"+
-		dynamicBlock(t.UserRole, t.Summary, mode, t.Now))
+		dynamicBlock(t.UserRole, t.Summary, mode, t.Now, t.RequestsContext))
 	for _, m := range t.History {
 		role := "user"
 		if m.Role == "assistant" {
 			role = "assistant"
 		}
-		res.trace(role, "", m.Text)
+		text := m.Text
+		for _, a := range m.Attachments {
+			text = a.traceLine() + "\n" + text
+		}
+		res.trace(role, "", text)
 	}
 	bounced, devBounced := false, false
 	maxIter := a.MaxIterations
@@ -221,6 +266,12 @@ func (a *Agent) Respond(ctx context.Context, t Turn) (Result, error) {
 					res.Reply = finalize(r, t.UserRole)
 					res.trace("assistant", "", res.Reply.Text)
 					return res, nil
+				}
+				if IsRequestTool(b.Name) && t.Requests != nil {
+					out, isErr := t.Requests.RunRequestTool(ctx, b.Name, raw)
+					results = append(results, anthropic.NewBetaToolResultBlock(b.ID, out, isErr))
+					res.trace("tool_result", b.Name, out)
+					continue
 				}
 				if b.Name == "notify_admin" {
 					out, isErr := res.notifyAdmin(t.UserRole, raw)
@@ -332,41 +383,58 @@ func finalize(r Reply, role string) Reply {
 
 // buildMessages turns stored history into alternating user/assistant turns that
 // start and end with the user, merging consecutive messages from the same side.
+// Attachments go just before the text of the message they came with; consecutive
+// texts with no attachment between them are joined into one text block.
 func buildMessages(h []HistMsg) ([]anthropic.BetaMessageParam, error) {
 	type turn struct {
-		role  string
-		parts []string
+		role   string
+		blocks []anthropic.BetaContentBlockParamUnion
+		texts  []string // pending text, flushed as one block
 	}
-	var turns []turn
+	flush := func(t *turn) {
+		if len(t.texts) > 0 {
+			t.blocks = append(t.blocks, anthropic.NewBetaTextBlock(strings.Join(t.texts, "\n\n")))
+			t.texts = nil
+		}
+	}
+	var turns []*turn
 	for _, m := range h {
 		txt := strings.TrimSpace(m.Text)
-		if txt == "" {
-			continue
-		}
 		role := "user"
 		if m.Role == "assistant" {
 			role = "assistant"
+			m.Attachments = nil
+		}
+		if txt == "" && len(m.Attachments) == 0 {
+			continue
 		}
 		if len(turns) == 0 && role == "assistant" {
 			continue // history must start with the user
 		}
-		if n := len(turns); n > 0 && turns[n-1].role == role {
-			turns[n-1].parts = append(turns[n-1].parts, txt)
-			continue
+		if n := len(turns); n == 0 || turns[n-1].role != role {
+			turns = append(turns, &turn{role: role})
 		}
-		turns = append(turns, turn{role, []string{txt}})
+		t := turns[len(turns)-1]
+		if len(m.Attachments) > 0 {
+			flush(t)
+			for _, a := range m.Attachments {
+				t.blocks = append(t.blocks, a.block())
+			}
+		}
+		if txt != "" {
+			t.texts = append(t.texts, txt)
+		}
 	}
 	if len(turns) == 0 || turns[len(turns)-1].role != "user" {
 		return nil, ErrEmptyHistory
 	}
 	out := make([]anthropic.BetaMessageParam, 0, len(turns))
 	for _, t := range turns {
-		block := anthropic.NewBetaTextBlock(strings.Join(t.parts, "\n\n"))
+		flush(t)
 		if t.role == "user" {
-			out = append(out, anthropic.NewBetaUserMessage(block))
+			out = append(out, anthropic.NewBetaUserMessage(t.blocks...))
 		} else {
-			out = append(out, anthropic.BetaMessageParam{OfAssistant: &anthropic.BetaAssistantMessageParam{
-				Content: []anthropic.BetaContentBlockParamUnion{block}}})
+			out = append(out, anthropic.BetaMessageParam{OfAssistant: &anthropic.BetaAssistantMessageParam{Content: t.blocks}})
 		}
 	}
 	return out, nil

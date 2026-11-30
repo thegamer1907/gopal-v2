@@ -21,6 +21,8 @@ import (
 	"github.com/thegamer1907/gopal-v2/bot/internal/agent"
 	"github.com/thegamer1907/gopal-v2/bot/internal/appdocs"
 	"github.com/thegamer1907/gopal-v2/bot/internal/config"
+	"github.com/thegamer1907/gopal-v2/bot/internal/github"
+	"github.com/thegamer1907/gopal-v2/bot/internal/media"
 	"github.com/thegamer1907/gopal-v2/bot/internal/runner"
 	"github.com/thegamer1907/gopal-v2/bot/internal/speech"
 	"github.com/thegamer1907/gopal-v2/bot/internal/speech/audio"
@@ -86,10 +88,38 @@ func run() error {
 		Retryable:       telegram.Retryable,
 		MaxVoiceSeconds: cfg.VoiceMaxSeconds,
 		VoiceRetryable:  sarvam.Retryable,
+		Media:           media.Preparer{},
+		MediaDir:        filepath.Join(cfg.DataDir, "media"),
+	}
+	gh, err := githubClient(log, cfg)
+	if err != nil {
+		return err
+	}
+	if gh != nil {
+		r.GitHub = gh
 	}
 	r.Run(ctx)
 	log.Info("gopal-bot stopped")
 	return nil
+}
+
+// githubClient is the App client, or nil (issues off: confirmed specs go to the admin)
+// without GITHUB_APP_ID. A configured but unreadable key is a startup error.
+func githubClient(log *slog.Logger, cfg config.Config) (*github.Client, error) {
+	if cfg.GitHubAppID == "" {
+		log.Warn("GitHub issues disabled: GITHUB_APP_ID not set (confirmed specs are sent to the admin instead)")
+		return nil, nil
+	}
+	pemBytes, err := os.ReadFile(cfg.GitHubKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("read GitHub App private key: %w", err)
+	}
+	key, err := github.ParseKey(pemBytes)
+	if err != nil {
+		return nil, err
+	}
+	log.Info("GitHub issues enabled", "app_id", cfg.GitHubAppID, "repo", cfg.GitHubRepo)
+	return &github.Client{AppID: cfg.GitHubAppID, Key: key, Repo: cfg.GitHubRepo}, nil
 }
 
 // voiceService wires Sarvam + ffmpeg, or returns nil (voice off) without a key.

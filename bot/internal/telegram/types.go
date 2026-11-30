@@ -6,8 +6,23 @@ import "encoding/json"
 // raw update is kept in the inbox, so later milestones can read more without loss.
 
 type Update struct {
-	UpdateID int64    `json:"update_id"`
-	Message  *Message `json:"message"`
+	UpdateID      int64          `json:"update_id"`
+	Message       *Message       `json:"message"`
+	CallbackQuery *CallbackQuery `json:"callback_query"`
+}
+
+// CallbackQuery is a tap on an inline button. Data is the button's callback_data.
+type CallbackQuery struct {
+	ID      string   `json:"id"`
+	From    *User    `json:"from"`
+	Message *Message `json:"message"` // the message the buttons are on (may be absent if very old)
+	Data    string   `json:"data"`
+}
+
+// Button is one inline keyboard button. Data must be ≤ 64 bytes.
+type Button struct {
+	Text string `json:"text"`
+	Data string `json:"callback_data"`
 }
 
 type User struct {
@@ -23,15 +38,42 @@ type Chat struct {
 }
 
 type Message struct {
-	MessageID int64            `json:"message_id"`
-	From      *User            `json:"from"`
-	Chat      Chat             `json:"chat"`
-	Text      string           `json:"text"`
-	Caption   string           `json:"caption"`
-	Voice     *Voice           `json:"voice"`
-	Audio     *json.RawMessage `json:"audio"`
-	Photo     *json.RawMessage `json:"photo"`
-	Document  *json.RawMessage `json:"document"`
+	MessageID    int64            `json:"message_id"`
+	From         *User            `json:"from"`
+	Chat         Chat             `json:"chat"`
+	Text         string           `json:"text"`
+	Caption      string           `json:"caption"`
+	Voice        *Voice           `json:"voice"`
+	Audio        *json.RawMessage `json:"audio"`
+	Photo        []PhotoSize      `json:"photo"`
+	Document     *Document        `json:"document"`
+	MediaGroupID string           `json:"media_group_id"` // set on each item of an album
+}
+
+// PhotoSize is one size of a photo; Telegram sends several, smallest first.
+type PhotoSize struct {
+	FileID   string `json:"file_id"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+	FileSize int64  `json:"file_size"`
+}
+
+// Document is a file sent as a file (not compressed as a photo).
+type Document struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+	MimeType string `json:"mime_type"`
+	FileSize int64  `json:"file_size"`
+}
+
+// BestPhoto is the largest size Telegram lets the bot download.
+func (m *Message) BestPhoto() (PhotoSize, bool) {
+	for i := len(m.Photo) - 1; i >= 0; i-- {
+		if p := m.Photo[i]; p.FileSize <= MaxDownload {
+			return p, true
+		}
+	}
+	return PhotoSize{}, false
 }
 
 // Voice is a Telegram voice note (OGG/Opus).
@@ -47,7 +89,7 @@ func (m *Message) Kind() string {
 	switch {
 	case m.Voice != nil: // music/audio files are not voice notes
 		return "voice"
-	case m.Photo != nil:
+	case len(m.Photo) > 0:
 		return "photo"
 	case m.Document != nil:
 		return "document"

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -27,6 +28,52 @@ func strictTool(name, desc string, props map[string]any, required []string) anth
 	}}
 }
 
+// RequestTools runs the change-request tools (draft_spec, propose_spec_for_confirmation,
+// cancel_request) against the request state machine. The runner implements it per
+// turn; nil means the tools aren't offered.
+type RequestTools interface {
+	RunRequestTool(ctx context.Context, name string, input []byte) (out string, isError bool)
+}
+
+// IsRequestTool reports whether a tool name belongs to RequestTools.
+func IsRequestTool(name string) bool {
+	return name == "draft_spec" || name == "propose_spec_for_confirmation" || name == "cancel_request"
+}
+
+func requestToolDefs() []anthropic.BetaToolUnionParam {
+	strs := map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+	return []anthropic.BetaToolUnionParam{
+		strictTool("draft_spec",
+			"Create or update the spec of this user's change request (one open request per user; calling again saves a new version that replaces it). "+
+				"Call it as soon as a change to the app is asked for, with what you know so far, and again as details become clear. Write it in English. "+
+				"The repository is public: never put customer names, phone numbers, GST numbers or amounts from his business into it.",
+			map[string]any{
+				"title":               map[string]any{"type": "string", "description": "Short, imperative, e.g. \"Show total row in bold on Sales Report\"."},
+				"problem":             map[string]any{"type": "string", "description": "What is wrong or missing today, or \"\"."},
+				"desired_behavior":    map[string]any{"type": "string", "description": "What the app should do, concretely (screen, button, column)."},
+				"acceptance_criteria": strs,
+				"out_of_scope":        strs,
+				"client_quotes":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "His own words about this request, verbatim as received (voice transcripts as heard)."},
+				"photo_notes":         map[string]any{"type": "string", "description": "If he sent photos or files about it: what in them matters (layout, columns, totals), in words. Photos are never uploaded. Otherwise \"\"."},
+			},
+			[]string{"title", "problem", "desired_behavior", "acceptance_criteria", "out_of_scope", "client_quotes", "photo_notes"}),
+		strictTool("propose_spec_for_confirmation",
+			"Read the current spec back to the user for confirmation, with buttons ✅ build it / ✏️ change / ❌ drop. Call only when the spec is complete and you have no open questions. "+
+				"Nothing gets built until the user taps ✅. The read-back is sent as part of your reply message, after your reply text, so keep the reply to one short lead-in line.",
+			map[string]any{
+				"readback":            map[string]any{"type": "string", "description": "What will change, in 2 to 4 short lines, using the app's screen and button names. Roman Hindi for the client (no technical words), English for the admin."},
+				"readback_devanagari": map[string]any{"type": "string", "description": "The same read-back in Devanagari when the reply mode is voice and you're talking to the client; otherwise \"\"."},
+			},
+			[]string{"readback", "readback_devanagari"}),
+		strictTool("cancel_request",
+			"Ask the user to confirm dropping one of their requests (sends Yes/No buttons; it's cancelled only on the tap). Use when they say they don't want it any more.",
+			map[string]any{
+				"request_id": map[string]any{"type": "integer", "description": "The request number from the Requests section."},
+			},
+			[]string{"request_id"}),
+	}
+}
+
 func toolDefs() []anthropic.BetaToolUnionParam {
 	return []anthropic.BetaToolUnionParam{
 		strictTool("search_app_docs",
@@ -45,7 +92,7 @@ func toolDefs() []anthropic.BetaToolUnionParam {
 			},
 			[]string{"path", "start_line", "end_line"}),
 		strictTool("notify_admin",
-			"Send Harshit (the admin) a short note on Telegram: a change request, a bug report or anything else from the client that he needs to know about. Write it in English and include the client's own words in quotes. Use it at most once per turn.",
+			"Send Harshit (the admin) a short note on Telegram about something from the client he needs to know that isn't handled by the request tools: a problem you can't solve, a follow-up like \"kab tak?\", or a wish to talk to Harshit. Write it in English and include the client's own words in quotes. Use it at most once per turn.",
 			map[string]any{
 				"message": map[string]any{"type": "string"},
 			},

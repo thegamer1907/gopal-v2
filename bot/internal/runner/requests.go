@@ -1,0 +1,249 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/thegamer1907/gopal-v2/bot/internal/lifecycle"
+	"github.com/thegamer1907/gopal-v2/bot/internal/store"
+	"github.com/thegamer1907/gopal-v2/bot/internal/telegram"
+)
+
+// requestSession implements agent.RequestTools for one agent turn. Each tool call runs
+// its lifecycle transition in its own transaction right away; the messages it causes
+// (the read-back with buttons, the admin's "request started" note) are collected and
+// queued with the turn's reply, so they arrive in order after it. A retried turn is
+// harmless: an unchanged draft makes no new version, and a repeated proposal just
+// re-issues the buttons (the old ones stop working).
+type requestSession struct {
+	r    *Runner
+	job  AgentJob
+	mode string // text | voice
+
+	proposal *proposal
+	cancel   *cancelAsk
+	started  []store.Request // requests created this turn (the admin is told)
+}
+
+type proposal struct {
+	req        store.Request
+	buttons    lifecycle.Buttons
+	readback   string
+	devanagari string
+}
+
+type cancelAsk struct {
+	req     store.Request
+	buttons lifecycle.Buttons
+}
+
+func (s *requestSession) RunRequestTool(ctx context.Context, name string, input []byte) (string, bool) {
+	var (
+		out string
+		err error
+	)
+	switch name {
+	case "draft_spec":
+		out, err = s.draft(ctx, input)
+	case "propose_spec_for_confirmation":
+		out, err = s.propose(ctx, input)
+	case "cancel_request":
+		out, err = s.askCancel(ctx, input)
+	default:
+		return "unknown tool " + name, true
+	}
+	if err != nil {
+		var rej *lifecycle.Rejection
+		if errors.As(err, &rej) {
+			return "Not done: " + rej.Reason, true
+		}
+		s.r.Log.Error("request tool failed", "tool", name, "err", err)
+		return "Internal error; tell the user something went wrong and Harshit will look at it.", true
+	}
+	return out, false
+}
+
+func (s *requestSession) draft(ctx context.Context, input []byte) (string, error) {
+	var spec lifecycle.Spec
+	if err := json.Unmarshal(input, &spec); err != nil {
+		return "", &lifecycle.Rejection{Reason: "invalid input: " + err.Error()}
+	}
+	var (
+		req     store.Request
+		created bool
+	)
+	err := s.r.Store.Tx(ctx, func(q *store.Q) error {
+		var err error
+		req, created, err = s.r.Lifecycle.Draft(ctx, q, s.job.UserID, "agent:"+s.job.Role, spec)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if created {
+		s.started = append(s.started, req)
+	}
+	s.proposal = nil // a proposal made earlier in this turn is outdated now
+	sv, _ := s.r.Store.Q().SpecVersionOf(ctx, req.ID, req.SpecVersion)
+	parsed, _ := lifecycle.ParseSpec(sv.Spec)
+	msg := fmt.Sprintf("Saved request #%d, spec v%d (state %s).", req.ID, req.SpecVersion, req.State)
+	if miss := parsed.Missing(); len(miss) > 0 {
+		msg += " Still missing before it can be proposed: " + strings.Join(miss, ", ") + "."
+	} else {
+		msg += " Complete: propose it when there are no open questions."
+	}
+	return msg, nil
+}
+
+func (s *requestSession) propose(ctx context.Context, input []byte) (string, error) {
+	var in struct {
+		Readback   string `json:"readback"`
+		Devanagari string `json:"readback_devanagari"`
+	}
+	if err := json.Unmarshal(input, &in); err != nil {
+		return "", &lifecycle.Rejection{Reason: "invalid input: " + err.Error()}
+	}
+	if s.mode == "voice" && s.job.Role == "client" && strings.TrimSpace(in.Devanagari) == "" {
+		return "", &lifecycle.Rejection{Reason: "reply mode is voice: readback_devanagari is required"}
+	}
+	var (
+		req  store.Request
+		btns lifecycle.Buttons
+	)
+	err := s.r.Store.Tx(ctx, func(q *store.Q) error {
+		var err error
+		req, btns, err = s.r.Lifecycle.Propose(ctx, q, s.job.UserID, "agent:"+s.job.Role, in.Readback, in.Devanagari)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	s.proposal = &proposal{req: req, buttons: btns, readback: strings.TrimSpace(in.Readback), devanagari: strings.TrimSpace(in.Devanagari)}
+	return fmt.Sprintf("Request #%d v%d will be read back with buttons after your reply line. Nothing is built until the ✅ tap.", req.ID, req.SpecVersion), nil
+}
+
+func (s *requestSession) askCancel(ctx context.Context, input []byte) (string, error) {
+	var in struct {
+		RequestID int64 `json:"request_id"`
+	}
+	if err := json.Unmarshal(input, &in); err != nil {
+		return "", &lifecycle.Rejection{Reason: "invalid input: " + err.Error()}
+	}
+	var (
+		req  store.Request
+		btns lifecycle.Buttons
+	)
+	err := s.r.Store.Tx(ctx, func(q *store.Q) error {
+		var err error
+		req, btns, err = s.r.Lifecycle.AskCancel(ctx, q, in.RequestID)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	s.cancel = &cancelAsk{req: req, buttons: btns}
+	return fmt.Sprintf("Yes/No buttons to cancel request #%d will be sent after your reply.", req.ID), nil
+}
+
+// ---- messages with buttons ----
+
+// SendButtonsJob ("tg.send_buttons"): a message with an inline keyboard. Tokens are the
+// confirmation tokens on it, so we can record which message carries them.
+type SendButtonsJob struct {
+	ChatID int64               `json:"chat_id"`
+	UserID int64               `json:"user_id"`
+	Text   string              `json:"text"`
+	Rows   [][]telegram.Button `json:"rows"`
+	Tokens []string            `json:"tokens"`
+}
+
+const tapPrefix = "t:" // callback_data = "t:" + token
+
+func readbackRows(role string, b lifecycle.Buttons) [][]telegram.Button {
+	ok, change, drop := "✅ Haan, yahi banao", "✏️ Badlav", "❌ Rehne do"
+	if role == "admin" {
+		ok, change, drop = "✅ Build it", "✏️ Change", "❌ Drop"
+	}
+	return [][]telegram.Button{
+		{{Text: ok, Data: tapPrefix + b["spec_ok"]}},
+		{{Text: change, Data: tapPrefix + b["spec_change"]}, {Text: drop, Data: tapPrefix + b["cancel_ok"]}},
+	}
+}
+
+func cancelRows(role string, b lifecycle.Buttons) [][]telegram.Button {
+	yes, no := "Haan, band karo", "Nahi"
+	if role == "admin" {
+		yes, no = "Yes, cancel it", "No"
+	}
+	return [][]telegram.Button{{{Text: yes, Data: tapPrefix + b["cancel_ok"]}, {Text: no, Data: tapPrefix + b["cancel_no"]}}}
+}
+
+func tokensOf(b lifecycle.Buttons) []string {
+	var out []string
+	for _, k := range []string{"spec_ok", "spec_change", "cancel_ok", "cancel_no"} {
+		if t, ok := b[k]; ok {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (r *Runner) sendButtons(ctx context.Context, it store.OutboxItem) outcome {
+	var p SendButtonsJob
+	if err := json.Unmarshal(it.Payload, &p); err != nil {
+		return outcome{err: fmt.Errorf("decode payload: %w", err), permanent: true}
+	}
+	msgID, err := r.Sender.SendButtons(ctx, p.ChatID, p.Text, p.Rows)
+	if err != nil {
+		return outcome{err: err, permanent: !r.Retryable(err)}
+	}
+	return outcome{
+		result: []byte(mustJSON(map[string]int64{"message_id": msgID})),
+		onDone: func(q *store.Q) error {
+			if _, err := q.AddMessage(ctx, store.Message{UserID: p.UserID, Direction: "out", TgChatID: p.ChatID, TgMessageID: msgID,
+				Kind: "buttons", Text: p.Text}); err != nil {
+				return err
+			}
+			return q.SetConfirmationMessage(ctx, p.Tokens, p.ChatID, msgID)
+		},
+	}
+}
+
+// ---- context for the agent ----
+
+var stateWords = map[string]string{
+	"draft": "draft (being discussed)", "spec_pending_ok": "waiting for the ✅ tap on the read-back",
+	"queued": "queued (starts after the current one)", "building": "being built", "demo_sent": "demo sent",
+	"shipping": "shipping", "releasing": "releasing",
+}
+
+// requestsContext describes the open requests for the system prompt, with the full
+// spec of the user's own request under discussion.
+func (r *Runner) requestsContext(ctx context.Context, userID int64) string {
+	q := r.Store.Q()
+	reqs, err := q.OpenRequests(ctx)
+	if err != nil {
+		r.Log.Error("load requests", "err", err)
+		return ""
+	}
+	if len(reqs) == 0 {
+		return "No open requests."
+	}
+	var b strings.Builder
+	for _, x := range reqs {
+		who := "the client's"
+		if u, err := q.UserByID(ctx, x.CreatedBy); err == nil && u.Role == "admin" {
+			who = "Harshit's"
+		}
+		fmt.Fprintf(&b, "- #%d %q (%s): %s\n", x.ID, x.Title, who, stateWords[x.State])
+		if x.CreatedBy == userID && (x.State == "draft" || x.State == "spec_pending_ok") {
+			if sv, err := q.SpecVersionOf(ctx, x.ID, x.SpecVersion); err == nil {
+				fmt.Fprintf(&b, "  This user's open request, spec v%d: %s\n", x.SpecVersion, sv.Spec)
+			}
+		}
+	}
+	return strings.TrimSpace(b.String())
+}

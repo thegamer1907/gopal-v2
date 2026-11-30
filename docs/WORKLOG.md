@@ -29,7 +29,15 @@ real usage. Everything is in `bot/docs/EVAL.md`.
 **Night:** voice works live on a phone. A Hindi note was transcribed correctly, and the reply came back as a voice
 bubble plus the text, about 10 s end to end. The spike was skipped.
 
-**Next steps:** try one long (40–60 s) voice note, then M4 (photos and documents).
+**Late night:** M4 (photos, PDFs, Excel/CSV) is built and tested. The bot reads them, and copies the client's photos to
+Harshit with a forwarded request. Details are in `bot/docs/WORKLOG.md`. Uncommitted.
+
+**2026-12-01:** M5 is built. The bot drafts a spec, reads it back with ✅/✏️/❌ buttons, and on ✅ creates a GitHub
+issue labelled `ready-for-claude`. New `.github/workflows/claude.yml` (see DECISIONS 2026-11-30) runs Claude Code on it.
+Details are in `bot/docs/WORKLOG.md`. Uncommitted.
+
+**Next steps:** set up the gopal-bot GitHub App and the repo secrets (`bot/docs/DESIGN.md` §8.1), push claude.yml to main,
+then the real end-to-end demo. After that, M6.
 
 ---
 

@@ -148,6 +148,52 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) (in
 
 // SendChatAction shows a status like "typing…" for ~5 seconds (or until the next
 // message). Actions: typing, record_voice, upload_photo, upload_video, upload_voice.
+// SendButtons sends a text message with an inline keyboard (rows of buttons).
+func (c *Client) SendButtons(ctx context.Context, chatID int64, text string, rows [][]Button) (int64, error) {
+	var m struct {
+		MessageID int64 `json:"message_id"`
+	}
+	err := c.call(ctx, "sendMessage", map[string]any{
+		"chat_id": chatID, "text": text,
+		"reply_markup": map[string]any{"inline_keyboard": rows},
+	}, &m)
+	return m.MessageID, err
+}
+
+// AnswerCallback acknowledges a button tap (stops the spinner); text, if set, shows
+// as a small toast.
+func (c *Client) AnswerCallback(ctx context.Context, callbackID, text string) error {
+	p := map[string]any{"callback_query_id": callbackID}
+	if text != "" {
+		p["text"] = text
+	}
+	return c.call(ctx, "answerCallbackQuery", p, nil)
+}
+
+// ClearButtons removes the inline keyboard from a message. "message is not modified"
+// (already cleared) counts as success.
+func (c *Client) ClearButtons(ctx context.Context, chatID, messageID int64) error {
+	err := c.call(ctx, "editMessageReplyMarkup", map[string]any{
+		"chat_id": chatID, "message_id": messageID,
+		"reply_markup": map[string]any{"inline_keyboard": [][]Button{}},
+	}, nil)
+	var ae *APIError
+	if errors.As(err, &ae) && strings.Contains(ae.Description, "not modified") {
+		return nil
+	}
+	return err
+}
+
+// CopyMessage re-sends a message (photo, document…) to another chat without the
+// "forwarded from" header, and returns the new message id.
+func (c *Client) CopyMessage(ctx context.Context, chatID, fromChatID, messageID int64) (int64, error) {
+	var m struct {
+		MessageID int64 `json:"message_id"`
+	}
+	err := c.call(ctx, "copyMessage", map[string]any{"chat_id": chatID, "from_chat_id": fromChatID, "message_id": messageID}, &m)
+	return m.MessageID, err
+}
+
 func (c *Client) SendChatAction(ctx context.Context, chatID int64, action string) error {
 	return c.call(ctx, "sendChatAction", map[string]any{"chat_id": chatID, "action": action}, nil)
 }

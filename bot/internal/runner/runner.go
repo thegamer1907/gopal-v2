@@ -20,6 +20,10 @@ import (
 	"time"
 
 	"github.com/thegamer1907/gopal-v2/bot/internal/agent"
+	"github.com/thegamer1907/gopal-v2/bot/internal/github"
+	"github.com/thegamer1907/gopal-v2/bot/internal/lifecycle"
+	"github.com/thegamer1907/gopal-v2/bot/internal/media"
+	"github.com/thegamer1907/gopal-v2/bot/internal/telegram"
 	"github.com/thegamer1907/gopal-v2/bot/internal/speech"
 	"github.com/thegamer1907/gopal-v2/bot/internal/store"
 )
@@ -38,6 +42,15 @@ type Sender interface {
 	SendChatAction(ctx context.Context, chatID int64, action string) error
 	SendVoice(ctx context.Context, chatID int64, ogg []byte, seconds int) (int64, error)
 	DownloadFile(ctx context.Context, fileID string) ([]byte, error)
+	CopyMessage(ctx context.Context, chatID, fromChatID, messageID int64) (int64, error)
+	SendButtons(ctx context.Context, chatID int64, text string, rows [][]telegram.Button) (int64, error)
+	AnswerCallback(ctx context.Context, callbackID, text string) error
+	ClearButtons(ctx context.Context, chatID, messageID int64) error
+}
+
+// Preparer turns a downloaded photo/document into what the agent reads (media.Preparer).
+type Preparer interface {
+	Prepare(ctx context.Context, kind string, data []byte) (media.Prepared, error)
 }
 
 // Responder is the intake agent (fake in tests).
@@ -59,6 +72,24 @@ type Runner struct {
 	MaxVoiceSeconds int
 	// VoiceRetryable classifies speech-provider errors (default: everything retryable).
 	VoiceRetryable func(error) bool
+
+	// Photos and documents (M4). MediaDir holds the prepared files (required for media;
+	// without it photos/documents get a fixed "can't read" reply).
+	Media    Preparer // default media.Preparer{}
+	MediaDir string
+	// MediaSettle delays the turn for a photo/document so an album, or a text/voice note
+	// saying what it's for, is answered together (default 4s).
+	MediaSettle time.Duration
+	// The newest MediaKeep photos/files sent within MediaMaxAge are shown to the model
+	// on each turn (defaults 5 and 2h); older ones are only described.
+	MediaKeep   int
+	MediaMaxAge time.Duration
+
+	// Change requests (M5). Lifecycle is the state machine; GitHub creates issues (nil:
+	// not configured, the spec is sent to the admin instead).
+	Lifecycle       lifecycle.Engine
+	GitHub          IssueClient
+	GitHubRetryable func(error) bool // default github.Retryable
 
 	PollTimeout  time.Duration // long-poll timeout (default 30s)
 	MaxAttempts  int           // outbox attempts before dead (default 8)
@@ -114,6 +145,24 @@ func (r *Runner) defaults() {
 	}
 	if r.VoiceRetryable == nil {
 		r.VoiceRetryable = func(error) bool { return true }
+	}
+	if r.Lifecycle.Now == nil {
+		r.Lifecycle.Now = r.Store.Now
+	}
+	if r.GitHubRetryable == nil {
+		r.GitHubRetryable = github.Retryable
+	}
+	if r.Media == nil {
+		r.Media = media.Preparer{}
+	}
+	if r.MediaSettle == 0 {
+		r.MediaSettle = 4 * time.Second
+	}
+	if r.MediaKeep == 0 {
+		r.MediaKeep = 5
+	}
+	if r.MediaMaxAge == 0 {
+		r.MediaMaxAge = 2 * time.Hour
 	}
 	if r.Log == nil {
 		r.Log = slog.Default()
