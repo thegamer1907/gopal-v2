@@ -53,7 +53,8 @@ fixed; test rule tightened; `claude.yml` writes the client summary in Roman Hind
 
 **Even later:** M6 step 2. `ci.yml` (checks, bot, e2e-demo) passed all jobs on the first GitHub run (draft PR #3,
 branch `ci/setup`). The upgrade check uses snapshot v0.15.1, and the demo screenshots from Linux CI were checked by eye.
-See DECISIONS 2026-11-30.
+See DECISIONS 2026-11-30. Then the demo shows only the PR's screens, before/after (Claude's `<!-- demo -->`
+block + changed-files check; DECISIONS "The demo shows only the PR's screens").
 
 **Next steps:** merge PR #3, then M6 step 3: the bot side (webhooks + reconciler, demo to the client, `@claude` changes,
 ship/release, merges done by hand).

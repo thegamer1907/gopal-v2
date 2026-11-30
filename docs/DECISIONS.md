@@ -1364,3 +1364,20 @@ have to re-litigate.
   - the e2e package is separate (`e2e/package.json`), so the app's dependencies don't change
   - Wails' dev-mode bridge throws harmless errors in a plain browser; `demo.mjs` ignores errors from `/wails/ipc.js`
   - the app takes about 1 minute to start in CI
+
+### 2026-11-30 — The demo shows only the PR's screens, before and after
+- **Decision:** CI's demo no longer screenshots every screen.
+  - **Picking the screens:** `e2e/plan.mjs` uses Claude's `<!-- demo -->` block in the PR body (`claude.yml` rule 9:
+    routes plus `click:`, `field:`, `type:` and `key:` steps, using seed-data names). It cross-checks that against
+    the changed files: a page maps to its routes through `App.tsx`, and a shared file to the pages that import it.
+    Screens Claude missed are added with a note. If nothing is specific, every screen is shown, also with a note.
+    At most 8.
+  - **Shooting:** CI runs `main` ("before") and then the PR ("after"), each on its own freshly seeded database.
+    `manifest.json` pairs the shots and records the source and notes. A failed step becomes a note, not a CI failure;
+    the app crashing on the PR still fails CI.
+- **Who supplies it:** Claude (it made the change), checked by the file mapping. Harshit sees the screen list and
+  its source alongside the pictures, as the safety net (bot side, M6 step 3).
+- **Found while testing:**
+  - Stopping the app killed the CI step: the app had no process group of its own. `setsid` now starts it directly.
+  - "The first text box" on list screens is the add form, and its Company picker also says "Search…", so a typed
+    search went into the wrong box. Hence the explicit `field:"placeholder"` step.

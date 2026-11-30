@@ -6,8 +6,11 @@
 //        /purchase-bills click:"ST/26-27/101"
 //        /items type:"Rusk" key:"Enter"
 //        -->
-//      One screen per line: a route, then optional steps (click:"visible text",
-//      type:"text into the first text box", key:"Enter").
+//      One screen per line: a route, then optional steps, in order:
+//        click:"visible text"         click it
+//        field:"placeholder start"    pick the text box whose placeholder starts with this
+//        type:"text"                  type into the picked box (else the first text box)
+//        key:"Enter"                  press a key
 //   2. A cross-check from the changed files: a changed page maps to its routes (from
 //      App.tsx); a changed lib/component maps to the pages that import it. Screens found
 //      here but missing from Claude's block are added.
@@ -31,7 +34,7 @@ export const ALL_SCREENS = [
 ];
 const TITLES = new Map(ALL_SCREENS);
 export const MAX_SHOTS = 8;
-const ACTIONS = new Set(['click', 'type', 'key']);
+const ACTIONS = new Set(['click', 'field', 'type', 'key']);
 
 export function titleOf(route) {
     return TITLES.get(route) || route;
@@ -62,7 +65,7 @@ export function parseDemoBlock(body) {
             const action = s[1];
             const text = s[2].replace(/\\(.)/g, '$1');
             if (!ACTIONS.has(action)) {
-                notes.push(`ignored step ${action}:"${text}" on ${route} (use click, type or key)`);
+                notes.push(`ignored step ${action}:"${text}" on ${route} (use click, field, type or key)`);
                 continue;
             }
             steps.push({action, text});

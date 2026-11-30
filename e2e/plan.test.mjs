@@ -31,7 +31,7 @@ test('parses the demo block with steps', () => {
 /purchase-bills
 /purchase-bills click:"ST/26-27/101"
 # a comment
-/items type:"Rusk" key:"Enter"
+/items field:"Search item" type:"Rusk" key:"Enter"
 /orders/:id
 /items wiggle:"x" stray words
 -->`;
@@ -39,7 +39,7 @@ test('parses the demo block with steps', () => {
     assert.deepEqual(shots.map((s) => [s.route, s.steps]), [
         ['/purchase-bills', []],
         ['/purchase-bills', [{action: 'click', text: 'ST/26-27/101'}]],
-        ['/items', [{action: 'type', text: 'Rusk'}, {action: 'key', text: 'Enter'}]],
+        ['/items', [{action: 'field', text: 'Search item'}, {action: 'type', text: 'Rusk'}, {action: 'key', text: 'Enter'}]],
         ['/items', []],
     ]);
     assert.equal(shots[0].title, 'View/Edit Bills');

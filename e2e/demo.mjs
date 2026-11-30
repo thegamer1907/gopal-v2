@@ -59,11 +59,18 @@ async function settle(page) {
     await sleep(400);
 }
 
-async function runStep(page, step) {
+// field picks a text box by placeholder; type fills the picked box (or, with none picked,
+// the screen's first text box: list screens have an add form above the search box, so
+// Claude should name the box with field when there's more than one).
+async function runStep(page, step, picked) {
     if (step.action === 'click') {
         await page.getByText(step.text, {exact: true}).first().click({timeout: 5000});
+    } else if (step.action === 'field') {
+        const box = page.locator(`input[placeholder^="${step.text.replace(/["\\]/g, '\\$&')}"]:visible, textarea[placeholder^="${step.text.replace(/["\\]/g, '\\$&')}"]:visible`).first();
+        await box.click({timeout: 5000});
+        picked.box = box;
     } else if (step.action === 'type') {
-        const box = page.locator('input:visible:not([type=checkbox]):not([type=radio]), textarea:visible').first();
+        const box = picked.box || page.locator('input:visible:not([type=checkbox]):not([type=radio]), textarea:visible').first();
         await box.fill(step.text, {timeout: 5000});
     } else if (step.action === 'key') {
         await page.keyboard.press(step.text);
@@ -97,8 +104,9 @@ async function main() {
         let ok = true;
         try {
             await settle(page);
+            const picked = {};
             for (const step of shot.steps) {
-                await runStep(page, step);
+                await runStep(page, step, picked);
                 await settle(page);
             }
         } catch (e) {

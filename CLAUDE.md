@@ -106,9 +106,14 @@ checks every later migration against a database shaped like that release (`docs/
 **CI (`.github/workflows/ci.yml`, every PR and push to main):**
 - `checks`: Vitest, the frontend build, and `go vet/test ./internal/... ./cmd/...`, including the upgrade check
 - `bot`: gopal-bot's tests
-- `e2e-demo`: the real app in `wails dev` on Linux (xvfb, `-tags webkit2_41`), on a seeded fake database via
-  `XDG_CONFIG_HOME`. `e2e/demo.mjs` (Playwright) screenshots every screen into the `demo` artifact; set
-  `SCREENS=/route,…` to limit it.
+- `e2e-demo`: shows the PR's change before and after.
+  - `e2e/plan.mjs` picks the screens: the `<!-- demo -->` block Claude writes in the PR body (routes plus `click:`,
+    `field:`, `type:` and `key:` steps), cross-checked against the changed files; if neither gives anything, every
+    screen.
+  - `e2e/run-demo.sh` runs `main`, then the PR, each in `wails dev` on Linux (xvfb, `-tags webkit2_41`) on its own
+    seeded fake database via `XDG_CONFIG_HOME`.
+  - `e2e/demo.mjs` (Playwright) takes the shots. The `demo` artifact holds `manifest.json`, `before/` and `after/`.
+  - Locally: `node e2e/plan.mjs …` and `LABEL=after PLAN=… OUT=… node e2e/demo.mjs` against a running `wails dev`.
 
 ## Architecture
 
@@ -177,7 +182,7 @@ The Go/frontend boundary is the core concept here:
 - `internal/seed/` — the fake demo business (companies, items, bills, orders) written through `internal/db`
 - `internal/dbtest/` — test databases: `dbtest.New(t)` (empty) / `dbtest.Seeded(t)` (seeded)
 - `cmd/seed/` — `go run ./cmd/seed -out demo.db [-today YYYY-MM-DD]` writes a seeded demo database (CI demo, local demos); `-snapshot vX.Y.Z` writes a release upgrade snapshot
-- `e2e/` — `demo.mjs`, CI's demo screenshots (own package.json with Playwright pinned)
+- `e2e/` — CI's demo: `plan.mjs` (which screens; `node --test` there), `demo.mjs` (screenshots), `run-demo.sh` (start, shoot, stop); own package.json with Playwright pinned
 - `wails.json` — Project config (name, build scripts, author)
 - `frontend/src/App.tsx` — Main React component
 - `docs/` — Durable cross-session project context (source of truth)
