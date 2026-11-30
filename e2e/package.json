@@ -1,0 +1,12 @@
+{
+  "name": "gopal-v2-e2e",
+  "private": true,
+  "description": "CI demo screenshots of the running app (see demo.mjs and .github/workflows/ci.yml)",
+  "type": "module",
+  "scripts": {
+    "demo": "node demo.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}

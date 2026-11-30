@@ -1,0 +1,141 @@
+name: CI
+
+# Runs on every pull request (including the ones Claude Code opens for gopal-bot) and on
+# pushes to main. Public repo: GitHub-hosted runners are free.
+#
+# - checks:   app unit tests (Vitest + Go, including the upgrade check that migrates every
+#             release snapshot in internal/db/testdata/upgrade) and the frontend build.
+# - bot:      gopal-bot's own tests (separate Go module in bot/).
+# - e2e-demo: runs the real app in dev mode on a seeded fake database and screenshots its
+#             screens (e2e/demo.mjs); uploads them as the `demo` artifact, which gopal-bot
+#             sends to the client (bot/docs/DESIGN.md §8.5).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Frontend tests and build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Go vet and tests (incl. upgrade check)
+        run: |
+          go vet ./internal/... ./cmd/...
+          go test ./internal/... ./cmd/...
+
+  bot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: bot
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: bot/go.sum
+
+      - name: ffmpeg (voice and image tests)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Go vet and tests
+        run: |
+          go vet ./...
+          go test ./...
+
+  e2e-demo:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # The app finds its database under the user config dir ($XDG_CONFIG_HOME on Linux):
+      # point that at a temp folder holding the seeded fake database.
+      XDG_CONFIG_HOME: /tmp/gopal-config
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            e2e/package-lock.json
+
+      - name: Linux libraries for Wails (GTK + WebKit) and a virtual display
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
+
+      - name: Wails CLI (same version as go.mod)
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
+
+      - name: Install dependencies
+        run: |
+          (cd frontend && npm ci)
+          (cd e2e && npm ci && npx playwright install --with-deps chromium)
+
+      - name: Seed the demo database
+        run: |
+          mkdir -p "$XDG_CONFIG_HOME/gopal-v2"
+          go run ./cmd/seed -out "$XDG_CONFIG_HOME/gopal-v2/inventory.db"
+
+      - name: Start the app (dev mode, virtual display)
+        run: |
+          nohup xvfb-run -a wails dev -tags webkit2_41 > "$RUNNER_TEMP/wails.log" 2>&1 &
+          for i in $(seq 1 300); do
+            if curl -sf -o /dev/null http://localhost:34115; then echo "app is up after ${i}s"; exit 0; fi
+            sleep 1
+          done
+          echo "app did not start"; tail -50 "$RUNNER_TEMP/wails.log"; exit 1
+
+      - name: Screenshots
+        working-directory: e2e
+        env:
+          OUT: ${{ github.workspace }}/demo
+        run: node demo.mjs
+
+      - name: Upload demo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo
+          path: demo/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: App log (on failure)
+        if: failure()
+        run: tail -100 "$RUNNER_TEMP/wails.log" || true
