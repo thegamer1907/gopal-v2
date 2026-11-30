@@ -99,6 +99,21 @@ loss (see `docs/DATA_MODEL.md`). Only tell the user to reset/wipe their DB for a
 local, no-real-data-yet dev scenario — **never** as the answer to shipping a schema change
 to the client; a genuinely breaking change (rename/drop/retype a column) needs a real
 migration instead, since the client's data must not be lost.
+If the release changed `internal/db/migrate.go`, also add its upgrade snapshot before tagging:
+`go run ./cmd/seed -snapshot vX.Y.Z`, then commit `internal/db/testdata/upgrade/vX.Y.Z.sql`. CI then
+checks every later migration against a database shaped like that release (`docs/DATA_MODEL.md`).
+
+**CI (`.github/workflows/ci.yml`: every PR, pushes to main, and by hand via Actions → CI → Run workflow):**
+- `checks`: Vitest, the frontend build, and `go vet/test ./internal/... ./cmd/...`, including the upgrade check
+- `bot`: gopal-bot's tests
+- `e2e-demo` (only on PRs that change the app, i.e. anything outside `bot/`, `docs/` and `*.md`; or by hand): shows the PR's change before and after.
+  - `e2e/plan.mjs` picks the screens: the `<!-- demo -->` block Claude writes in the PR body (routes plus `click:`,
+    `field:`, `type:` and `key:` steps), cross-checked against the changed files; if neither gives anything, every
+    screen.
+  - `e2e/run-demo.sh` runs `main`, then the PR, each in `wails dev` on Linux (xvfb, `-tags webkit2_41`) on its own
+    seeded fake database via `XDG_CONFIG_HOME`.
+  - `e2e/demo.mjs` (Playwright) takes the shots. The `demo` artifact holds `manifest.json`, `before/` and `after/`.
+  - Locally: `node e2e/plan.mjs …` and `LABEL=after PLAN=… OUT=… node e2e/demo.mjs` against a running `wails dev`.
 
 ## Architecture
 
@@ -166,7 +181,8 @@ The Go/frontend boundary is the core concept here:
 - `internal/db/` — SQLite open/path-resolution/migrations
 - `internal/seed/` — the fake demo business (companies, items, bills, orders) written through `internal/db`
 - `internal/dbtest/` — test databases: `dbtest.New(t)` (empty) / `dbtest.Seeded(t)` (seeded)
-- `cmd/seed/` — `go run ./cmd/seed -out demo.db [-today YYYY-MM-DD]` writes a seeded demo database (CI demo, local demos)
+- `cmd/seed/` — `go run ./cmd/seed -out demo.db [-today YYYY-MM-DD]` writes a seeded demo database (CI demo, local demos); `-snapshot vX.Y.Z` writes a release upgrade snapshot
+- `e2e/` — CI's demo: `plan.mjs` (which screens; `node --test` there), `demo.mjs` (screenshots), `run-demo.sh` (start, shoot, stop); own package.json with Playwright pinned
 - `wails.json` — Project config (name, build scripts, author)
 - `frontend/src/App.tsx` — Main React component
 - `docs/` — Durable cross-session project context (source of truth)

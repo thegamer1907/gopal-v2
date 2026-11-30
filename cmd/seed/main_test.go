@@ -43,3 +43,20 @@ func TestRunRefusesExistingFileAndBadInput(t *testing.T) {
 		t.Fatal("bad -today accepted")
 	}
 }
+
+func TestWriteSnapshotGuards(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeSnapshot("v9.9.9", dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "v9.9.9.sql"))
+	if err != nil || !strings.Contains(string(b), "CREATE TABLE companies") {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if err := writeSnapshot("v9.9.9", dir); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+		t.Fatalf("overwrite: %v", err)
+	}
+	if err := writeSnapshot("latest", dir); err == nil {
+		t.Fatal("non-version name accepted")
+	}
+}

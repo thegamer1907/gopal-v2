@@ -22,15 +22,26 @@ on:
   pull_request_review_comment:
     types: [created]
 
-concurrency:
-  group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
-  cancel-in-progress: false
+# Every label and comment starts this workflow (GitHub can't filter on a label's name), and
+# the job's `if` drops the irrelevant ones, which show as "skipped" runs. That's expected.
 
 jobs:
   claude:
+    # - The ready-for-claude label on an issue (gopal-bot adds it after the client's ✅).
+    # - "@claude" in a comment by a person (Harshit).
+    # - A comment by the bot itself only if it STARTS with "@claude" (gopal-bot's change
+    #   requests). Claude also comments as the bot (it uses the App's token), and its
+    #   progress comments must never trigger another run (no loops).
     if: >-
       (github.event_name == 'issues' && github.event.label.name == 'ready-for-claude') ||
-      (github.event_name != 'issues' && contains(github.event.comment.body, '@claude'))
+      (github.event_name != 'issues' && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name != 'issues' && github.event.comment.user.login == vars.GOPAL_BOT_LOGIN && startsWith(github.event.comment.body, '@claude'))
+    # One run per issue/PR at a time. On the job, not the workflow: a workflow-level group
+    # applies before `if`, so the skipped runs (other labels, comments) queued in the same
+    # second could cancel the real one.
+    concurrency:
+      group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -81,4 +92,5 @@ jobs:
             5. Schema changes must be additive migrations as described in docs/DATA_MODEL.md. Never drop, rename or retype a column holding the client's data.
             6. Never change anything under bot/ or .github/.
             7. If the spec is ambiguous, contradicts the app, or would need a breaking change, don't guess: comment on the issue with one clear question for Harshit and stop without opening a PR.
-            8. End the PR body with two sections. First '## For the client', wrapped in <!-- for-client:start --> and <!-- for-client:end -->. It is sent to the client (the business owner) on Telegram as is, so write it for him: 2 or 3 short sentences about what changed on screen, in Roman Hindi (Hinglish in Latin letters, respectful 'aap'), using the app's English screen and button names exactly as they appear, with no technical words (no code, files, PR, CI, database). After a blank line, repeat the same text in Devanagari script (for text-to-speech), keeping the screen and button names in English letters. Then '## For Harshit', wrapped in <!-- for-harshit:start --> and <!-- for-harshit:end -->: technical notes, risks and what to check by hand."
+            8. End the PR body with two sections. First '## For the client', wrapped in <!-- for-client:start --> and <!-- for-client:end -->. It is sent to the client (the business owner) on Telegram as is, so write it for him: 2 or 3 short sentences about what changed on screen, in Roman Hindi (Hinglish in Latin letters, respectful 'aap'), using the app's English screen and button names exactly as they appear, with no technical words (no code, files, PR, CI, database). After a blank line, repeat the same text in Devanagari script (for text-to-speech), keeping the screen and button names in English letters. Then '## For Harshit', wrapped in <!-- for-harshit:start --> and <!-- for-harshit:end -->: technical notes, risks and what to check by hand.
+            9. Also put a demo block in the PR body, so CI screenshots exactly the screens that show your change before and after (they're sent to the client). Format: <!-- demo, then one screen per line, then -->. Each line is a route from frontend/src/App.tsx (e.g. /purchase-bills), optionally followed by steps to reach the change, run in order: click:\"visible text\" clicks it; field:\"placeholder start\" picks a text box by its placeholder (list screens have an add form above the search box, so name the box, e.g. field:\"Search item\"); type:\"text\" types into the picked box; key:\"Enter\" presses a key. The app runs on the fake data in internal/seed/seed.go, so click and type real names from there (e.g. click:\"ST/26-27/101\" opens that purchase bill). Example line: /purchase-bills click:\"ST/26-27/101\". List only screens where the change is visible, at most 8. For a change with nothing to see on screen, write a block with just the most related screen."

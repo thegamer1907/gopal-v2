@@ -428,6 +428,9 @@ read), and the bot logs "GitHub issues enabled".
   never touch `bot/` or `.github/`; ask on the issue instead of guessing; end the PR body with marked
   *For the client* / *For Harshit* sections.
 Linted with actionlint. It is not yet run on GitHub; that needs the App and secrets, and the file on `main`.
+0. **Triggers (fixed 2026-11-30):** the concurrency group is on the job, not the workflow, so skipped runs can't
+   cancel the real one. A comment by gopal-bot triggers Claude only if it **starts** with `@claude`, which is how M6's
+   change requests must be posted. Claude's own progress comments (also posted as the bot) then can't loop.
 1. **`allowed_bots`** takes the bot login **with** `[bot]` (docs example: `dependabot[bot]`). That is why it's
    a repo variable. Allowed bots skip the write-access check, so list only ours, never `*`.
 2. **The PR is created with the App token, not `GITHUB_TOKEN`**, so `ci.yml` (M6) runs on it. The action
@@ -473,6 +476,11 @@ Title: `[bot] <title>`. Labels: `from-client`, then `ready-for-claude` (added in
 the job looks for an issue labelled `from-client` whose body contains `<!-- gopal-bot:request=12 `.
 
 ### 8.5 Demo detection
+**Which screens, before/after (built 2026-11-30, PR #3):** `ci.yml`'s `e2e-demo` uploads a `demo` artifact:
+`manifest.json` = `{source: claude|files|claude+files|all, notes[], shots[{route, title, steps, source,
+before: "before/NN-x.png"|null, after: "after/NN-x.png"}]}`, plus the PNGs. The bot sends the client the pairs
+(pehle/ab) with the *For the client* text, and sends Harshit the same plus `source` and `notes`, so that a demo
+falling back to "all screens", or one with failed steps, is visible to him before the client is confused.
 **Demo data (built 2026-11-30, gopal-v2):** CI runs the app on a database from `go run ./cmd/seed -out …`. It
 points the app at it with a temp config folder (`XDG_CONFIG_HOME` on Linux), and the default path holds the seeded
 file, so the app's real database logic is unchanged. A page loaded before the Go backend finished starting stayed

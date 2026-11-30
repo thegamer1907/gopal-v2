@@ -1,0 +1,194 @@
+name: CI
+
+# Runs on every pull request (including the ones Claude Code opens for gopal-bot), on pushes
+# to main, and by hand (Actions → CI → Run workflow, on any branch). Not on every push to a
+# feature branch: Claude's branches always get a PR, and a draft PR runs it for yours.
+# Public repo: GitHub-hosted runners are free.
+#
+# - checks:   app unit tests (Vitest + Go, including the upgrade check that migrates every
+#             release snapshot in internal/db/testdata/upgrade), the demo planner's tests,
+#             and the frontend build.
+# - bot:      gopal-bot's own tests (separate Go module in bot/).
+# - changes:  on a PR, whether it touches the app at all (anything outside bot/, docs/, *.md).
+# - e2e-demo: only on PRs that change the app (and by hand). Picks the screens the PR changed
+#             (e2e/plan.mjs: Claude's <!-- demo --> block in the PR body, cross-checked
+#             against the changed files, else every screen), then runs main and the PR in
+#             turn on a seeded fake database and screenshots those screens before/after
+#             (e2e/run-demo.sh, demo.mjs). The `demo` artifact (manifest.json + before/ +
+#             after/) is what gopal-bot sends the client (bot/docs/DESIGN.md §8.5). A PR
+#             with no app change gets no demo, so the client isn't shown a "new version"
+#             of nothing.
+
+on:
+  pull_request:
+    # edited: the PR body holds Claude's demo block, so re-plan when it changes.
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Frontend tests and build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Demo planner tests (e2e/plan.mjs)
+        working-directory: e2e
+        run: node --test
+
+      - name: Go vet and tests (incl. upgrade check)
+        run: |
+          go vet ./internal/... ./cmd/...
+          go test ./internal/... ./cmd/...
+
+  bot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: bot
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: bot/go.sum
+
+      - name: ffmpeg (voice and image tests)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Go vet and tests
+        run: |
+          go vet ./...
+          go test ./...
+
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          first=$(git diff --name-only "$BASE_SHA"...HEAD | grep -vE '^(bot/|docs/)|\.md$' | head -1 || true)
+          if [ -n "$first" ]; then echo "app=true" >> "$GITHUB_OUTPUT"; else echo "app=false" >> "$GITHUB_OUTPUT"; fi
+          echo "app files changed: ${first:-none (no demo)}"
+
+  e2e-demo:
+    needs: [checks, changes]
+    # Always evaluated (changes is skipped outside PRs); runs only on a PR that changes the
+    # app, or by hand. Not on pushes to main: there's no before/after there to show anyone.
+    if: >-
+      !cancelled() && needs.checks.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' && needs.changes.outputs.app == 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      # The PR (or main, on a push) goes in pr/; on a PR, main as it was at the fork
+      # point goes in base/ for the "before" shots.
+      - uses: actions/checkout@v4
+        with:
+          path: pr
+          fetch-depth: 0
+
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: pr/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Linux libraries for Wails (GTK + WebKit) and a virtual display
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
+
+      - name: Wails CLI (same version as go.mod)
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
+
+      - name: Install dependencies
+        run: |
+          (cd pr/frontend && npm ci)
+          (cd pr/e2e && npm ci && npx playwright install --with-deps chromium)
+          if [ -d base ]; then (cd base/frontend && npm ci); fi
+
+      - name: Plan which screens to show (e2e/plan.mjs)
+        env:
+          # Via env, never inlined into the script: the PR body is untrusted text.
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir -p demo
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            printf '%s' "$PR_BODY" > body.txt
+            git -C pr diff --name-only "$BASE_SHA"...HEAD > changed.txt
+            node pr/e2e/plan.mjs --src pr/frontend/src --body-file body.txt --changed-file changed.txt > demo/plan.json
+          else
+            node pr/e2e/plan.mjs --src pr/frontend/src > demo/plan.json
+          fi
+          cat demo/plan.json
+
+      - name: Before (main)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          PLAN: ${{ github.workspace }}/demo/plan.json
+          OUT: ${{ github.workspace }}/demo
+        run: |
+          if [ ! -d base/cmd/seed ]; then echo "main has no cmd/seed yet: no before shots"; exit 0; fi
+          bash pr/e2e/run-demo.sh base before
+
+      - name: After (this PR)
+        env:
+          PLAN: ${{ github.workspace }}/demo/plan.json
+          OUT: ${{ github.workspace }}/demo
+        run: bash pr/e2e/run-demo.sh pr after
+
+      - name: Upload demo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo
+          path: demo/
+          if-no-files-found: warn
+          retention-days: 14

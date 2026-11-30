@@ -1348,3 +1348,51 @@ have to re-litigate.
   runs, and that tests use `internal/dbtest`.
 - **Client summary language:** `claude.yml` now asks Claude to write the PR's *For the client* section in Roman
   Hindi with a Devanagari copy, so gopal-bot can send it as is, without an API call to rewrite it.
+
+### 2026-11-30 — CI on every PR (`ci.yml`): checks, bot tests, upgrade check, demo screenshots
+- **Decision:** `.github/workflows/ci.yml` runs on every PR and push to main. Its jobs: `checks` (Vitest, frontend
+  build, Go vet/test incl. the upgrade check), `bot` (gopal-bot's module), and `e2e-demo` (the real app in
+  `wails dev` on Ubuntu 24.04 under xvfb with `-tags webkit2_41`, on a seeded fake database found via
+  `XDG_CONFIG_HOME`; Playwright screenshots every screen into the `demo` artifact).
+- **Upgrade check:** text SQL snapshots per release in `internal/db/testdata/upgrade/` (from
+  `go run ./cmd/seed -snapshot vX.Y.Z`). They're migrated by `TestUpgradeFromReleaseSnapshots`, which fails on any
+  lost row. Proven by a deliberately destructive migration that failed it. The first snapshot is v0.15.1: the schema
+  is unchanged since that tag. It's a normal Go test rather than its own job, so it runs locally too.
+- **Why:** PRs from Claude Code need automatic proof before anyone looks, the client's data must survive every
+  update, and gopal-bot needs screenshots to show the client (M6). Free on a public repo.
+- **Notes:**
+  - the e2e package is separate (`e2e/package.json`), so the app's dependencies don't change
+  - Wails' dev-mode bridge throws harmless errors in a plain browser; `demo.mjs` ignores errors from `/wails/ipc.js`
+  - the app takes about 1 minute to start in CI
+
+### 2026-11-30 — The demo shows only the PR's screens, before and after
+- **Decision:** CI's demo no longer screenshots every screen.
+  - **Picking the screens:** `e2e/plan.mjs` uses Claude's `<!-- demo -->` block in the PR body (`claude.yml` rule 9:
+    routes plus `click:`, `field:`, `type:` and `key:` steps, using seed-data names). It cross-checks that against
+    the changed files: a page maps to its routes through `App.tsx`, and a shared file to the pages that import it.
+    Screens Claude missed are added with a note. If nothing is specific, every screen is shown, also with a note.
+    At most 8.
+  - **Shooting:** CI runs `main` ("before") and then the PR ("after"), each on its own freshly seeded database.
+    `manifest.json` pairs the shots and records the source and notes. A failed step becomes a note, not a CI failure;
+    the app crashing on the PR still fails CI.
+- **Who supplies it:** Claude (it made the change), checked by the file mapping. Harshit sees the screen list and
+  its source alongside the pictures, as the safety net (bot side, M6 step 3).
+- **Found while testing:**
+  - Stopping the app killed the CI step: the app had no process group of its own. `setsid` now starts it directly.
+  - "The first text box" on list screens is the add form, and its Company picker also says "Search…", so a typed
+    search went into the wrong box. Hence the explicit `field:"placeholder"` step.
+
+### 2026-11-30 — When CI and Claude Code run (triggers and concurrency)
+- **CI:** it runs on PRs, pushes to `main`, and by hand (`workflow_dispatch`), not on every push to a feature branch.
+  Claude's branches always get a PR, and a draft PR runs CI for Harshit's own. `main` keeps its own run, because two
+  PRs that each passed can still break each other. The demo job runs only on PRs that change the app (anything
+  outside `bot/`, `docs/`, `*.md`, decided by a small `changes` job) and by hand. It never runs on `main`, where
+  there's no before/after to show, so a bot-only or docs-only PR never sends the client a "new version" of nothing.
+- **`claude.yml`, after issue #1 started 4 runs:** GitHub starts the workflow for every label and comment and can't
+  filter by label name, so skipped runs are normal.
+  - **Real bug:** the one-run-per-issue concurrency group sat at workflow level, which applies before the job's
+    `if`. Runs for other labels arriving in the same second could cancel the `ready-for-claude` run, which
+    survived on #1 only by ordering. The group now sits on the job, so only real runs compete.
+  - **Loop guard:** Claude comments under the App's identity, which is in `allowed_bots`. A comment by the bot now
+    triggers only if it starts with `@claude` (gopal-bot's change requests); people's comments trigger with
+    `@claude` anywhere.

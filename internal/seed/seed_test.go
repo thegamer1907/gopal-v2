@@ -1,6 +1,9 @@
 package seed_test
 
 import (
+	"bytes"
+	"database/sql"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -153,6 +156,36 @@ func TestSaleRatesArePerPieceAboveCost(t *testing.T) {
 			if l.Rate <= c || l.Rate > 1.5*c {
 				t.Errorf("%s: rate %.2f vs cost %.2f per piece: want a sane margin above cost", l.ItemName, l.Rate, c)
 			}
+		}
+	}
+}
+
+// A dump loaded into a fresh file and dumped again must be byte-identical: snapshots
+// then recreate exactly the database they were taken from.
+func TestDumpRoundTrips(t *testing.T) {
+	conn, _ := dbtest.Seeded(t)
+	var first bytes.Buffer
+	if err := seed.Dump(conn, &first); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "copy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(first.String()); err != nil {
+		t.Fatalf("load dump: %v", err)
+	}
+	var second bytes.Buffer
+	if err := seed.Dump(raw, &second); err != nil {
+		t.Fatal(err)
+	}
+	if first.String() != second.String() {
+		t.Fatal("dump → load → dump changed the data")
+	}
+	for _, want := range []string{"CREATE TABLE companies", "INSERT INTO \"schema_migrations\"", "'Bansal Kirana Store'"} {
+		if !strings.Contains(first.String(), want) {
+			t.Errorf("dump lacks %q", want)
 		}
 	}
 }
