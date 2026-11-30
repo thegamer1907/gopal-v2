@@ -103,10 +103,10 @@ If the release changed `internal/db/migrate.go`, also add its upgrade snapshot b
 `go run ./cmd/seed -snapshot vX.Y.Z`, then commit `internal/db/testdata/upgrade/vX.Y.Z.sql`. CI then
 checks every later migration against a database shaped like that release (`docs/DATA_MODEL.md`).
 
-**CI (`.github/workflows/ci.yml`, every PR and push to main):**
+**CI (`.github/workflows/ci.yml`: every PR, pushes to main, and by hand via Actions → CI → Run workflow):**
 - `checks`: Vitest, the frontend build, and `go vet/test ./internal/... ./cmd/...`, including the upgrade check
 - `bot`: gopal-bot's tests
-- `e2e-demo`: shows the PR's change before and after.
+- `e2e-demo` (only on PRs that change the app, i.e. anything outside `bot/`, `docs/` and `*.md`; or by hand): shows the PR's change before and after.
   - `e2e/plan.mjs` picks the screens: the `<!-- demo -->` block Claude writes in the PR body (routes plus `click:`,
     `field:`, `type:` and `key:` steps), cross-checked against the changed files; if neither gives anything, every
     screen.

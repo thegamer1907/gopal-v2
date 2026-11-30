@@ -22,15 +22,26 @@ on:
   pull_request_review_comment:
     types: [created]
 
-concurrency:
-  group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
-  cancel-in-progress: false
+# Every label and comment starts this workflow (GitHub can't filter on a label's name), and
+# the job's `if` drops the irrelevant ones, which show as "skipped" runs. That's expected.
 
 jobs:
   claude:
+    # - The ready-for-claude label on an issue (gopal-bot adds it after the client's ✅).
+    # - "@claude" in a comment by a person (Harshit).
+    # - A comment by the bot itself only if it STARTS with "@claude" (gopal-bot's change
+    #   requests). Claude also comments as the bot (it uses the App's token), and its
+    #   progress comments must never trigger another run (no loops).
     if: >-
       (github.event_name == 'issues' && github.event.label.name == 'ready-for-claude') ||
-      (github.event_name != 'issues' && contains(github.event.comment.body, '@claude'))
+      (github.event_name != 'issues' && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name != 'issues' && github.event.comment.user.login == vars.GOPAL_BOT_LOGIN && startsWith(github.event.comment.body, '@claude'))
+    # One run per issue/PR at a time. On the job, not the workflow: a workflow-level group
+    # applies before `if`, so the skipped runs (other labels, comments) queued in the same
+    # second could cancel the real one.
+    concurrency:
+      group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

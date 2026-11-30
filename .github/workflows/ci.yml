@@ -1,17 +1,23 @@
 name: CI
 
-# Runs on every pull request (including the ones Claude Code opens for gopal-bot) and on
-# pushes to main. Public repo: GitHub-hosted runners are free.
+# Runs on every pull request (including the ones Claude Code opens for gopal-bot), on pushes
+# to main, and by hand (Actions → CI → Run workflow, on any branch). Not on every push to a
+# feature branch: Claude's branches always get a PR, and a draft PR runs it for yours.
+# Public repo: GitHub-hosted runners are free.
 #
 # - checks:   app unit tests (Vitest + Go, including the upgrade check that migrates every
-#             release snapshot in internal/db/testdata/upgrade) and the frontend build.
+#             release snapshot in internal/db/testdata/upgrade), the demo planner's tests,
+#             and the frontend build.
 # - bot:      gopal-bot's own tests (separate Go module in bot/).
-# - e2e-demo: picks the screens the PR changed (e2e/plan.mjs: Claude's <!-- demo --> block in
-#             the PR body, cross-checked against the changed files, else every screen), then
-#             runs main and the PR in turn on a seeded fake database and screenshots those
-#             screens before/after (e2e/run-demo.sh, demo.mjs). The `demo` artifact
-#             (manifest.json + before/ + after/) is what gopal-bot sends the client
-#             (bot/docs/DESIGN.md §8.5).
+# - changes:  on a PR, whether it touches the app at all (anything outside bot/, docs/, *.md).
+# - e2e-demo: only on PRs that change the app (and by hand). Picks the screens the PR changed
+#             (e2e/plan.mjs: Claude's <!-- demo --> block in the PR body, cross-checked
+#             against the changed files, else every screen), then runs main and the PR in
+#             turn on a seeded fake database and screenshots those screens before/after
+#             (e2e/run-demo.sh, demo.mjs). The `demo` artifact (manifest.json + before/ +
+#             after/) is what gopal-bot sends the client (bot/docs/DESIGN.md §8.5). A PR
+#             with no app change gets no demo, so the client isn't shown a "new version"
+#             of nothing.
 
 on:
   pull_request:
@@ -19,6 +25,7 @@ on:
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -82,8 +89,32 @@ jobs:
           go vet ./...
           go test ./...
 
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          first=$(git diff --name-only "$BASE_SHA"...HEAD | grep -vE '^(bot/|docs/)|\.md$' | head -1 || true)
+          if [ -n "$first" ]; then echo "app=true" >> "$GITHUB_OUTPUT"; else echo "app=false" >> "$GITHUB_OUTPUT"; fi
+          echo "app files changed: ${first:-none (no demo)}"
+
   e2e-demo:
-    needs: checks
+    needs: [checks, changes]
+    # Always evaluated (changes is skipped outside PRs); runs only on a PR that changes the
+    # app, or by hand. Not on pushes to main: there's no before/after there to show anyone.
+    if: >-
+      !cancelled() && needs.checks.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' && needs.changes.outputs.app == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:

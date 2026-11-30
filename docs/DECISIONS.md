@@ -1381,3 +1381,18 @@ have to re-litigate.
   - Stopping the app killed the CI step: the app had no process group of its own. `setsid` now starts it directly.
   - "The first text box" on list screens is the add form, and its Company picker also says "Search…", so a typed
     search went into the wrong box. Hence the explicit `field:"placeholder"` step.
+
+### 2026-11-30 — When CI and Claude Code run (triggers and concurrency)
+- **CI:** it runs on PRs, pushes to `main`, and by hand (`workflow_dispatch`), not on every push to a feature branch.
+  Claude's branches always get a PR, and a draft PR runs CI for Harshit's own. `main` keeps its own run, because two
+  PRs that each passed can still break each other. The demo job runs only on PRs that change the app (anything
+  outside `bot/`, `docs/`, `*.md`, decided by a small `changes` job) and by hand. It never runs on `main`, where
+  there's no before/after to show, so a bot-only or docs-only PR never sends the client a "new version" of nothing.
+- **`claude.yml`, after issue #1 started 4 runs:** GitHub starts the workflow for every label and comment and can't
+  filter by label name, so skipped runs are normal.
+  - **Real bug:** the one-run-per-issue concurrency group sat at workflow level, which applies before the job's
+    `if`. Runs for other labels arriving in the same second could cancel the `ready-for-claude` run, which
+    survived on #1 only by ordering. The group now sits on the job, so only real runs compete.
+  - **Loop guard:** Claude comments under the App's identity, which is in `allowed_bots`. A comment by the bot now
+    triggers only if it starts with `@claude` (gopal-bot's change requests); people's comments trigger with
+    `@claude` anywhere.

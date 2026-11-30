@@ -428,6 +428,9 @@ read), and the bot logs "GitHub issues enabled".
   never touch `bot/` or `.github/`; ask on the issue instead of guessing; end the PR body with marked
   *For the client* / *For Harshit* sections.
 Linted with actionlint. It is not yet run on GitHub; that needs the App and secrets, and the file on `main`.
+0. **Triggers (fixed 2026-11-30):** the concurrency group is on the job, not the workflow, so skipped runs can't
+   cancel the real one. A comment by gopal-bot triggers Claude only if it **starts** with `@claude`, which is how M6's
+   change requests must be posted. Claude's own progress comments (also posted as the bot) then can't loop.
 1. **`allowed_bots`** takes the bot login **with** `[bot]` (docs example: `dependabot[bot]`). That is why it's
    a repo variable. Allowed bots skip the write-access check, so list only ours, never `*`.
 2. **The PR is created with the App token, not `GITHUB_TOKEN`**, so `ci.yml` (M6) runs on it. The action
