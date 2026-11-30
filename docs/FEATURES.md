@@ -282,7 +282,7 @@ items-belong-to-company, View/Edit Bills (edit/delete), Settings/DB management, 
 - **Sortable + filterable tables; Indian number format** — all list tables (Items, Companies,
   View/Edit Bills) have clickable **sortable column headers** (`useTableSort` + `SortableHeader`)
   and a **search box**; dated tables get a **date-range filter** (`DateRangeFilter`). The
-  **View/Edit Bills** list is reordered to **Company · Date · Bill number · Qty · Amount**
+  **View/Edit Bills** list is reordered to **Bill number · Date · Company · Qty · Amount**
   (Qty = Σ taxQty+dQty), defaults to **newest date first**. Amounts render **Indian-style**
   (`1,20,300.00`) via `fmt`; quantities whole via `fmtQty`.
 

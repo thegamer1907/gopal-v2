@@ -258,7 +258,7 @@ have to re-litigate.
   paired with the existing `useMemo` search pattern. Tables with a date column add a
   `DateRangeFilter` (Popover + range `Calendar`, reusing the single-date picker pattern from
   AddPurchaseBill; trigger styled via `buttonVariants`, not `asChild`, per the React-18 ref note).
-- **View/Edit Bills list** columns reordered to **Company · Date · Bill number · Qty · Amount**
+- **View/Edit Bills list** columns reordered to **Company · Date · Bill number · Qty · Amount** (superseded 2026-11-30: now Bill number · Date · Company · Qty · Amount)
   (Qty = Σ(taxQty+dQty); replaces the item-count column) and **defaults to date-descending**
   (newest first); unparseable dates sort to the bottom (epoch fallback). Date-range `to` bound is
   treated as **end-of-day** so the upper day is inclusive.
@@ -1321,3 +1321,6 @@ have to re-litigate.
 - **Why:** requests will now be built unattended by Claude Code from the client's specs. Tests are what stop the
   next request from silently breaking the last one.
 - **Not chosen (for now):** a component-test framework (e.g. React Testing Library); adding one needs its own entry here.
+
+### 2026-11-30 — View/Edit Bills list: Bill number first
+- **Decision:** list columns are now **Bill number · Date · Company · Qty · Amount** (client request #1). Only the list changed; detail view and other screens untouched. Sorting, search, date filter and default sort (Date, newest first) unchanged. Column order and filter logic live in `lib/savedBills.ts` (tested).

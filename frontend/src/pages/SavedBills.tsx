@@ -35,6 +35,7 @@ import {DateRangeFilter} from '@/components/DateRangeFilter';
 import {useTableSort} from '@/hooks/useTableSort';
 import {parseDate, displayDate} from '@/lib/date';
 import {fmt, fmtQty, calcLine, LineCalc} from '@/lib/purchaseBill';
+import {filterBills} from '@/lib/savedBills';
 
 // View/Edit Bills — a list of every saved bill that opens a read-only detail, from
 // which the bill can be edited (full overwrite) or deleted. The calculated columns
@@ -97,21 +98,7 @@ export function SavedBills() {
     // Filter by search (company or bill number) and by date range (inclusive, either
     // bound optional), then sort. The date range's `to` is taken as end-of-day.
     const filtered = useMemo(() => {
-        const q = search.trim().toLowerCase();
-        const from = range?.from;
-        const to = range?.to;
-        return bills.filter((b) => {
-            if (q && !b.companyName.toLowerCase().includes(q) && !b.billNumber.toLowerCase().includes(q)) {
-                return false;
-            }
-            if (from || to) {
-                const d = parseDate(b.date);
-                if (!d) return false;
-                if (from && d < from) return false;
-                if (to && d > new Date(to.getFullYear(), to.getMonth(), to.getDate(), 23, 59, 59, 999)) return false;
-            }
-            return true;
-        });
+        return filterBills(bills, search, range);
     }, [bills, search, range]);
 
     const {sorted, sortKey, sortDir, toggle} = useTableSort(filtered, billSortAccessors, {
@@ -188,9 +175,9 @@ export function SavedBills() {
                                 <Table>
                                     <TableHeader>
                                         <TableRow>
-                                            <SortableHeader label="Company" sortKey="company" activeKey={sortKey} dir={sortDir} onSort={toggle} className="pl-4"/>
+                                            <SortableHeader label="Bill number" sortKey="billNumber" activeKey={sortKey} dir={sortDir} onSort={toggle} className="pl-4"/>
                                             <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={toggle}/>
-                                            <SortableHeader label="Bill number" sortKey="billNumber" activeKey={sortKey} dir={sortDir} onSort={toggle}/>
+                                            <SortableHeader label="Company" sortKey="company" activeKey={sortKey} dir={sortDir} onSort={toggle}/>
                                             <SortableHeader label="Qty" sortKey="qty" activeKey={sortKey} dir={sortDir} onSort={toggle} align="right"/>
                                             <SortableHeader label="Amount" sortKey="amount" activeKey={sortKey} dir={sortDir} onSort={toggle} align="right" className="pr-4"/>
                                         </TableRow>
@@ -202,9 +189,9 @@ export function SavedBills() {
                                                 onClick={() => setSelectedId(bill.id)}
                                                 className="cursor-pointer"
                                             >
-                                                <TableCell className="pl-4 font-medium">{bill.companyName}</TableCell>
+                                                <TableCell className="pl-4 font-medium">{bill.billNumber}</TableCell>
                                                 <TableCell className="tabular-nums text-muted-foreground">{displayDate(bill.date)}</TableCell>
-                                                <TableCell>{bill.billNumber}</TableCell>
+                                                <TableCell>{bill.companyName}</TableCell>
                                                 <TableCell className="text-right tabular-nums text-muted-foreground">{fmtQty(totalQtyOf(bill))}</TableCell>
                                                 <TableCell className="pr-4 text-right tabular-nums font-medium">{fmt(billValueOf(bill))}</TableCell>
                                             </TableRow>

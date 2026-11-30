@@ -6,6 +6,12 @@ reads the top entry first.
 
 ---
 
+## 2026-11-30 — View/Edit Bills: Bill number first (issue #1)
+**Did:** swapped Company and Bill number in the View/Edit Bills list (`SavedBills.tsx`); moved filter logic to `lib/savedBills.ts` with `savedBills.test.ts`. Docs: FEATURES, UI, DECISIONS. Not run in the live app (CI).
+**Next steps:** Harshit checks the list by hand.
+
+---
+
 ## 2026-11-29 — gopal-bot: design approved, M1 + M2 built
 **Did:** Phase 0 design for the Telegram assistant ("gopal-bot"). Per DECISIONS 2026-11-29 it lives in `bot/` as a separate
 Go module (`bot/docs/DESIGN.md`, `bot/docs/PLAN.md`, `bot/CLAUDE.md`). Harshit approved the design. Built **M1**: env config,
