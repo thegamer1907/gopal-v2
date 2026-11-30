@@ -471,11 +471,47 @@ becomes the issue's "From the photos sent" section. The photos themselves reach 
 
 <!-- gopal-bot:request=12 spec=3 -->
 ```
-Title: `[bot] <title>`. Labels: `from-client`, then `ready-for-claude` (added in a second call so the
-`labeled` event fires after the body is final). Both labels are created if missing. Crash-safe: before creating,
+Title: `[bot] <title>`. Labels: `from-client` and `ready-for-claude`, both in the create call. Adding the second
+one a second later made GitHub log and send it twice, which started Claude twice (issues #1 and #4). Both labels are created if missing. Crash-safe: before creating,
 the job looks for an issue labelled `from-client` whose body contains `<!-- gopal-bot:request=12 `.
 
 ### 8.5 Demo detection
+**Built 2026-11-30 (M6 step 3, `runner/reconcile.go`, `runner/buildjobs.go`, `internal/demo`, `internal/ghevents`):**
+- **Reconciler.** It runs every `GITHUB_CHECK_EVERY` (2m) and on each relayed webhook. It finds the PR whose body says
+  `Closes #<issue>` (T6) and follows its head (T7/T12: a new head kills the old 🚀). It reads ci.yml's newest
+  `pull_request` run for the head:
+  - **green with a `demo` artifact:** `DemoReady` (T10) → `demo.send`
+  - **red:** `@claude CI failed…` comment, at most `MaxCIFixes` = 2 (T8), then stalled + Harshit + "thoda aur
+    time" to the client (T9)
+  - **green without a demo:** stalled + Harshit (a bot/docs-only PR)
+  - **no PR 2 h after the issue:** Harshit is told once (T21)
+- **`demo.send`.** It downloads the artifact, unzips `manifest.json` and the PNGs (`demo.Unzip`), and reads the PR
+  body's *For the client* (`demo.ForClient`: Roman lines become the text, Devanagari lines the voice). It saves the
+  pictures under `media/demos/` and queues the client's messages: the intro + summary, the albums (pairs captioned
+  "Pehle: …" / "Ab: …", ≤10 per album), a voice note of the Devanagari, then "Ye naya version theek hai?" with
+  [🚀 Haan, naya version bhejo] [✏️ Badlav chahiye], bound to the head. Harshit gets a copy with the screens'
+  source and notes, and a warning if the PR had no client summary.
+- **🚀 (T13/T14, `gh.ship`).** Guards: the PR is open, its head is the demoed SHA, it's mergeable (retried while
+  GitHub computes that), CI is green on that SHA, and nothing under `bot/` or `.github/` changed unless
+  `/approve` bound the SHA. Then a squash merge with `sha` (GitHub refuses if the head moved), then
+  `NextPatchTag` (highest `vX.Y.Z` + 1; `bot-v*` and pre-releases ignored). The tag is saved before it's created,
+  so a retry never skips a version. Then `CreateTag` with the App token, which starts build-windows.yml, and the
+  request moves to releasing.
+  - **Guard failures:** back to demo_sent, stalled, Harshit told (`/approve <n>` resumes a held 🚀, T15).
+  - **Conflict or head moved:** back to building, and Claude is asked to rebase (T16).
+- **Releasing → released (T17).** When `ReleaseByTag` finds the release published, the client gets the version and
+  where to update (Settings → Updates → Check for Updates → Download & Install), Harshit gets the link, and the
+  next queued request starts.
+- **A merge by hand** (PR merged while the request is building or demo_sent): `gh.release` tags and releases it
+  the same way, and the client hears "Harshit ne ye kaam pakka kar diya".
+- **✏️.** The client describes the change, and the agent's `request_changes` tool (T11) posts `@claude <English
+  instruction>` plus his words on the PR (bot comments must start with `@claude`, §8.2). The request goes back to
+  building; the next green head gets a new demo.
+
+**Demo scripts (2026-11-30, after the first real run):** the screens come from the PR's `e2e/demos/issue-<N>.mjs`
+(manifest `source: "script"`, captions = the script's screen names). See root DECISIONS "Demos come from a per-PR demo
+script". A failing or missing script makes CI red, and the bot's CI-fix comment then sends Claude to fix it (§7.2 T8).
+
 **Which screens, before/after (built 2026-11-30, PR #3):** `ci.yml`'s `e2e-demo` uploads a `demo` artifact:
 `manifest.json` = `{source: claude|files|claude+files|all, notes[], shots[{route, title, steps, source,
 before: "before/NN-x.png"|null, after: "after/NN-x.png"}]}`, plus the PNGs. The bot sends the client the pairs
@@ -536,6 +572,14 @@ Region: see D4.
 (summaries and the client-summary rewrite run at effort `low`; no Haiku). D4 = **deferred**: build and run
 locally first, **dockerized from M1** so hosting later is lift-and-shift (Compose works the same on a laptop
 or a VPS). Still open: D0 (monorepo, assumed yes) and the D5 list.
+
+**Answered 2026-11-30 (M6):**
+- **Events:** webhooks now, relayed by a smee.io channel to the bot on the Mac. They're nudges only: the bot re-reads
+  GitHub itself, because smee re-serializes JSON, so signatures can't be checked on this path. A backup check runs
+  every 2 minutes.
+- **🚀:** the bot merges (squash, bound to the demoed SHA), tags the next patch version (which starts
+  build-windows.yml), and sends the release link when it's published.
+- **A PR merged by hand on GitHub:** treated like a 🚀. The bot tags the next version and releases it.
 
 **Answered 2026-11-30 (M5):**
 - **Order:** bot M5 plus a minimal `claude.yml` in gopal-v2 now. CI and the demo pipeline come in M6.

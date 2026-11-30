@@ -262,6 +262,77 @@ func (c *Client) DownloadFile(ctx context.Context, fileID string) ([]byte, error
 
 // SendVoice uploads an OGG/Opus voice note (≤ 1 MB shows as a voice bubble) and
 // returns the sent message's id.
+// Photo is one picture of a media group.
+type Photo struct {
+	PNG     []byte
+	Caption string // ≤ 1024 chars
+}
+
+// SendPhotos sends 1–10 pictures as one album (sendMediaGroup; a single picture goes as
+// sendPhoto, since a group needs two). Returns the first message id.
+func (c *Client) SendPhotos(ctx context.Context, chatID int64, photos []Photo) (int64, error) {
+	if len(photos) == 0 || len(photos) > 10 {
+		return 0, fmt.Errorf("SendPhotos: %d photos (want 1–10)", len(photos))
+	}
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	w.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	attach := func(field, name string, png []byte) error {
+		h := make(textproto.MIMEHeader)
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s.png"`, field, name))
+		h.Set("Content-Type", "image/png")
+		part, err := w.CreatePart(h)
+		if err != nil {
+			return err
+		}
+		_, err = part.Write(png)
+		return err
+	}
+	method := "sendMediaGroup"
+	if len(photos) == 1 {
+		method = "sendPhoto"
+		if photos[0].Caption != "" {
+			w.WriteField("caption", photos[0].Caption)
+		}
+		if err := attach("photo", "p0", photos[0].PNG); err != nil {
+			return 0, err
+		}
+	} else {
+		media := make([]map[string]string, len(photos))
+		for i, p := range photos {
+			media[i] = map[string]string{"type": "photo", "media": fmt.Sprintf("attach://p%d", i), "caption": p.Caption}
+		}
+		mj, _ := json.Marshal(media)
+		w.WriteField("media", string(mj))
+		for i, p := range photos {
+			if err := attach(fmt.Sprintf("p%d", i), fmt.Sprintf("p%d", i), p.PNG); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		return 0, err
+	}
+	var first int64
+	if method == "sendPhoto" {
+		var m struct {
+			MessageID int64 `json:"message_id"`
+		}
+		err := c.callRaw(ctx, method, w.FormDataContentType(), &body, &m)
+		return m.MessageID, err
+	}
+	var ms []struct {
+		MessageID int64 `json:"message_id"`
+	}
+	if err := c.callRaw(ctx, method, w.FormDataContentType(), &body, &ms); err != nil {
+		return 0, err
+	}
+	if len(ms) > 0 {
+		first = ms[0].MessageID
+	}
+	return first, nil
+}
+
 func (c *Client) SendVoice(ctx context.Context, chatID int64, ogg []byte, seconds int) (int64, error) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)

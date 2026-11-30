@@ -134,6 +134,18 @@ func (r *Runner) agentRespond(ctx context.Context, it store.OutboxItem) outcome 
 					return err
 				}
 			}
+			for i, c := range sess.changes {
+				key := fmt.Sprintf("changes:tg:%d:%d", job.UpdateID, i)
+				if _, err := q.OutboxEnqueue(ctx, key, "gh.comment", []byte(mustJSON(CommentJob{Number: c.req.PRNumber, Body: c.body}))); err != nil {
+					return err
+				}
+				if job.Role == "client" {
+					if err := r.notifyAdmin(ctx, q, key+":note", fmt.Sprintf("✏️ Sent the client's changes for request #%d to Claude on PR #%d:\n%s",
+						c.req.ID, c.req.PRNumber, strings.TrimPrefix(c.body, "@claude "))); err != nil {
+						return err
+					}
+				}
+			}
 			if job.Role == "client" {
 				for _, req := range sess.started {
 					if err := r.notifyAdmin(ctx, q, fmt.Sprintf("req:%d:startednote", req.ID),

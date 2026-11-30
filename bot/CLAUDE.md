@@ -10,7 +10,7 @@ The root `CLAUDE.md` rules (no commits unless asked, keep docs in sync) apply he
 3. `bot/docs/DESIGN.md`: components, data model, the state machine (§7), the GitHub contract (§8).
 4. `bot/docs/EVAL.md`, when changing the prompt or agent: how answer quality is measured, the last results, and the queued v2 ideas.
 
-**Status (2026-11-30): M1 and M2 done (eval paused, prompt v1 live; see `bot/docs/EVAL.md`). M3 (voice) works live on a phone; a real long note (over 25 s, split path) is still to try. M4 (photos/documents) is built and tested; the real-phone check is pending. M5 (spec read-back → GitHub issue, plus `.github/workflows/claude.yml`) is built and tested; the real run waits on the GitHub App setup (DESIGN §8.1).** At the end of a session, prepend
+**Status (2026-11-30): M1 and M2 done (eval paused, prompt v1 live; see `bot/docs/EVAL.md`). M3 (voice) works live on a phone; a real long note (over 25 s, split path) is still to try. M4 (photos/documents) is built and tested; the real-phone check is pending. M5 (spec read-back → GitHub issue, plus `.github/workflows/claude.yml`) is built and tested; it ran for real (issue #1 → PR #2). M6: CI + demo built and running in gopal-v2. Step 3, the bot side (reconciler, demo to the client, 🚀 merge/tag/release, ✏️ → @claude, hand merges), is built and tested with fakes; the real run waits on the App's webhook setup (DESIGN §8.5).** At the end of a session, prepend
 an entry to `bot/docs/WORKLOG.md`, and a one-line pointer entry to the root `docs/WORKLOG.md`.
 
 ## Testing a change

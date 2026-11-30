@@ -56,8 +56,11 @@ branch `ci/setup`). The upgrade check uses snapshot v0.15.1, and the demo screen
 See DECISIONS 2026-11-30. Then the demo shows only the PR's screens, before/after (Claude's `<!-- demo -->`
 block + changed-files check; DECISIONS "The demo shows only the PR's screens").
 
-**Next steps:** merge PR #3, then M6 step 3: the bot side (webhooks + reconciler, demo to the client, `@claude` changes,
-ship/release, merges done by hand).
+**Night:** PR #3 merged; M6 step 3 (the bot side) built and tested with fakes. The bot now follows the PR and CI,
+sends the before/after demo, ships on 🚀 (merge + tag + release), sends ✏️ changes to Claude, and releases hand
+merges (DECISIONS 2026-11-30). Details are in `bot/docs/WORKLOG.md`. Uncommitted.
+
+**Next steps:** point the GitHub App's webhook at the smee channel, then a real request end to end.
 
 ---
 

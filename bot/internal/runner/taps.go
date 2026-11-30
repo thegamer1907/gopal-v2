@@ -37,6 +37,8 @@ var tapReplies = map[string]map[string]string{
 		"spec_change": "Bataiye kya badalna hai, bol kar ya likh kar.",
 		"cancel_ok":   "Theek hai, ye kaam nahi karenge.",
 		"cancel_no":   "Theek hai, ye kaam chalta rahega.",
+		"ship_ok":     "Theek hai! 🚀 Naya version bhej raha hoon.",
+		"ship_change": "Bataiye kya badlav chahiye, bol kar ya likh kar.",
 		"stale":       "Ye button purana hai. Naya wala dekhiye.",
 	},
 	"admin": {
@@ -45,11 +47,14 @@ var tapReplies = map[string]map[string]string{
 		"spec_change": "OK, tell me what to change.",
 		"cancel_ok":   "Dropped.",
 		"cancel_no":   "OK, keeping it.",
+		"ship_ok":     "Shipping: checks, merge, tag.",
+		"ship_change": "OK, what should change?",
 		"stale":       "That button is outdated.",
 	},
 }
 
-var tapLabels = map[string]string{"spec_ok": "✅ confirm", "spec_change": "✏️ change", "cancel_ok": "❌ drop/cancel", "cancel_no": "keep"}
+var tapLabels = map[string]string{"spec_ok": "✅ confirm", "spec_change": "✏️ change", "cancel_ok": "❌ drop/cancel", "cancel_no": "keep",
+	"ship_ok": "🚀 ship the demoed version", "ship_change": "✏️ wants changes to the demo"}
 
 // handleCallback is a button tap. The transition runs in the inbox transaction, so the
 // tap is applied exactly once; every message it causes is an outbox effect.
@@ -129,6 +134,10 @@ func (r *Runner) handleCallback(ctx context.Context, q *store.Q, updateID int64,
 			note = fmt.Sprintf("✅ The client confirmed request #%d %q (spec v%d). Creating the GitHub issue…", res.Request.ID, res.Request.Title, res.Request.SpecVersion)
 		case res.Kind == "cancel_ok":
 			note = fmt.Sprintf("❌ The client dropped request #%d %q.", res.Request.ID, res.Request.Title)
+		case res.Kind == "ship_ok":
+			note = fmt.Sprintf("🚀 The client approved the demo of request #%d %q (PR #%d). Shipping it.", res.Request.ID, res.Request.Title, res.Request.PRNumber)
+		case res.Kind == "ship_change":
+			note = fmt.Sprintf("✏️ The client wants changes to request #%d %q (PR #%d); I'll pass them to Claude.", res.Request.ID, res.Request.Title, res.Request.PRNumber)
 		}
 		if note != "" {
 			if err := r.notifyAdmin(ctx, q, key("tapnote"), note); err != nil {
@@ -138,6 +147,12 @@ func (r *Runner) handleCallback(ctx context.Context, q *store.Q, updateID int64,
 	}
 	if res.Start != nil {
 		if err := r.startBuild(ctx, q, *res.Start, res.Start.ID != res.Request.ID); err != nil {
+			return false, err
+		}
+	}
+	if res.Kind == "ship_ok" {
+		if _, err := q.OutboxEnqueue(ctx, fmt.Sprintf("req:%d:ship:%s", res.Request.ID, res.Request.ShipSHA), "gh.ship",
+			[]byte(mustJSON(ShipJob{RequestID: res.Request.ID, SHA: res.Request.ShipSHA}))); err != nil {
 			return false, err
 		}
 	}
@@ -227,12 +242,44 @@ func (r *Runner) adminCommand(ctx context.Context, q *store.Q, updateID int64, a
 		var b strings.Builder
 		for _, x := range reqs {
 			fmt.Fprintf(&b, "#%d %s: %s (spec v%d)", x.ID, x.State, x.Title, x.SpecVersion)
-			if x.IssueURL != "" {
+			if x.Stalled != "" {
+				b.WriteString("\n   ⏸ " + x.Stalled)
+			}
+			if x.PRURL != "" {
+				b.WriteString("\n   " + x.PRURL)
+			} else if x.IssueURL != "" {
 				b.WriteString("\n   " + x.IssueURL)
 			}
 			b.WriteByte('\n')
 		}
 		return true, reply(strings.TrimSpace(b.String()))
+	case "/approve":
+		if len(fields) != 2 {
+			return true, reply("Usage: /approve <request number>  (approves the PR's current head)")
+		}
+		id, err := strconv.ParseInt(strings.TrimPrefix(fields[1], "#"), 10, 64)
+		if err != nil {
+			return true, reply("Usage: /approve <request number>")
+		}
+		req, err := r.Lifecycle.Approve(ctx, q, id)
+		var rej *lifecycle.Rejection
+		if errors.As(err, &rej) {
+			return true, reply(rej.Reason)
+		}
+		if err != nil {
+			return true, err
+		}
+		msg := fmt.Sprintf("Approved PR #%d of request #%d at %.7s.", req.PRNumber, req.ID, req.HeadSHA)
+		if got, resumed, err := r.Lifecycle.ResumeShip(ctx, q, id); err != nil {
+			return true, err
+		} else if resumed {
+			msg += " The client had already tapped 🚀, so it's shipping now."
+			if _, err := q.OutboxEnqueue(ctx, fmt.Sprintf("req:%d:ship:%s:approved", got.ID, got.ShipSHA), "gh.ship",
+				[]byte(mustJSON(ShipJob{RequestID: got.ID, SHA: got.ShipSHA}))); err != nil {
+				return true, err
+			}
+		}
+		return true, reply(msg)
 	case "/cancel", "/done":
 		if len(fields) != 2 {
 			return true, reply("Usage: " + cmd + " <request number>")

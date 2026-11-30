@@ -283,6 +283,11 @@ func (e Engine) Tap(ctx context.Context, q *store.Q, token string, tapperUserID 
 		if c.BoundTo != strconv.Itoa(req.SpecVersion) && c.BoundTo != "state:"+req.State {
 			return res, ErrStaleButton
 		}
+	case "ship_ok", "ship_change":
+		// Bound to the exact head shown in the demo: anything pushed since makes it stale.
+		if req.State != "demo_sent" || c.BoundTo != req.HeadSHA {
+			return res, ErrStaleButton
+		}
 	default:
 		return res, ErrStaleButton
 	}
@@ -312,6 +317,13 @@ func (e Engine) Tap(ctx context.Context, q *store.Q, token string, tapperUserID 
 		to = "draft"
 	case "cancel_ok": // T19
 		to = "cancelled"
+	case "ship_ok": // T13: the ship job runs the guards and merges this exact head
+		to = "shipping"
+		if err := q.SetRequestBuild(ctx, req.ID, map[string]any{"ship_sha": req.HeadSHA, "stalled": ""}); err != nil {
+			return res, err
+		}
+	case "ship_change": // the client will say what to change; the agent sends it to Claude
+		to = "demo_sent"
 	}
 	if err := q.SetRequestState(ctx, req.ID, to); err != nil {
 		return res, err

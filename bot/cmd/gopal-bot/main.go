@@ -21,6 +21,7 @@ import (
 	"github.com/thegamer1907/gopal-v2/bot/internal/agent"
 	"github.com/thegamer1907/gopal-v2/bot/internal/appdocs"
 	"github.com/thegamer1907/gopal-v2/bot/internal/config"
+	"github.com/thegamer1907/gopal-v2/bot/internal/ghevents"
 	"github.com/thegamer1907/gopal-v2/bot/internal/github"
 	"github.com/thegamer1907/gopal-v2/bot/internal/media"
 	"github.com/thegamer1907/gopal-v2/bot/internal/runner"
@@ -95,8 +96,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	r.ReconcileEvery = cfg.ReconcileEvery
 	if gh != nil {
 		r.GitHub = gh
+		if cfg.GitHubEventsURL != "" {
+			l := &ghevents.Listener{URL: cfg.GitHubEventsURL, Log: log, OnEvent: func(event, _ string) { r.Nudge() }}
+			go l.Run(ctx)
+		} else {
+			log.Info("no GITHUB_EVENTS_URL: checking GitHub every", "interval", cfg.ReconcileEvery.String())
+		}
 	}
 	r.Run(ctx)
 	log.Info("gopal-bot stopped")

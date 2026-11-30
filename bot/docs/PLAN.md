@@ -75,7 +75,7 @@ non-allowlisted tapper; issue creation idempotent across a crash (body marker lo
 2. ✅ (2026-11-30, PR #3) `ci.yml`: `checks` (vet/test/Vitest/build), upgrade check (a Go test inside `checks`: SQL dumps of the seed from each release → migrate
    → rows intact), `bot`, `e2e-demo` (xvfb + `wails dev` on a seeded DB via a temp config dir → Playwright screenshots;
    wait for the backend before loading pages).
-3. Bot: webhooks + reconciler, the demo predicate, screenshots + 🚀/✏️, `@claude` changes, ship (merge on 🚀, tag,
+3. 🔨 built 2026-11-30, waiting on the App webhook setup and a real end-to-end run. Bot: webhooks + reconciler, the demo predicate, screenshots + 🚀/✏️, `@claude` changes, ship (merge on 🚀, tag,
    release). Plus a new transition for a PR merged by hand on GitHub, which retires `/done`. Also set
    `restrict_untrusted_prs: false` for our own App's PRs (DESIGN §8.2).
 

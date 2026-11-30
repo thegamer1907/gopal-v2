@@ -10,11 +10,13 @@ name: CI
 #             and the frontend build.
 # - bot:      gopal-bot's own tests (separate Go module in bot/).
 # - changes:  on a PR, whether it touches the app at all (anything outside bot/, docs/, *.md).
-# - e2e-demo: only on PRs that change the app (and by hand). Picks the screens the PR changed
-#             (e2e/plan.mjs: Claude's <!-- demo --> block in the PR body, cross-checked
-#             against the changed files, else every screen), then runs main and the PR in
-#             turn on a seeded fake database and screenshots those screens before/after
-#             (e2e/run-demo.sh, demo.mjs). The `demo` artifact (manifest.json + before/ +
+# - e2e-demo: only on PRs that change the app (and by hand). The PR's demo script
+#             (e2e/demos/issue-<N>.mjs, see e2e/demos/README.md) drives the app to the change
+#             and checks it; CI runs it on main ("before") and on the PR ("after", must pass)
+#             on a seeded fake database and screenshots the result (e2e/plan.mjs,
+#             run-demo.sh, demo.mjs). Every other demo script runs too, as UI regression
+#             tests. A bot PR that changes the app without a script fails here. Without a
+#             script: changed pages, else every screen. The `demo` artifact (manifest.json + before/ +
 #             after/) is what gopal-bot sends the client (bot/docs/DESIGN.md §8.5). A PR
 #             with no app change gets no demo, so the client isn't shown a "new version"
 #             of nothing.
@@ -157,6 +159,8 @@ jobs:
           # Via env, never inlined into the script: the PR body is untrusted text.
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # Bot PRs (Claude's) must ship a demo script when they change the app.
+          BOT_PR: ${{ github.event.pull_request.user.login == vars.GOPAL_BOT_LOGIN }}
         run: |
           mkdir -p demo
           if [ "${{ github.event_name }}" = pull_request ]; then

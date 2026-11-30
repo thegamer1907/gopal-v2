@@ -171,6 +171,28 @@ var migrations = []migration{
 		used_by       INTEGER
 	);
 	CREATE INDEX confirmations_request ON confirmations(request_id);`},
+	// M6: following a request through its PR, CI, demo, ship and release. head_sha is
+	// the PR's current head; demo/ship tokens are bound to it. demos records which head
+	// was shown to the client (shown at most once).
+	{12, `ALTER TABLE requests ADD COLUMN pr_number INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE requests ADD COLUMN pr_url TEXT NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN head_sha TEXT NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN ci_fix_attempts INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE requests ADD COLUMN stalled TEXT NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN admin_approved_sha TEXT NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN ship_sha TEXT NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN merge_sha TEXT NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN tag TEXT NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN release_url TEXT NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN seen_comment_id INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE demos (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		request_id INTEGER NOT NULL REFERENCES requests(id),
+		head_sha   TEXT NOT NULL,
+		run_id     INTEGER NOT NULL,
+		sent_at    INTEGER NOT NULL,
+		UNIQUE (request_id, head_sha)
+	);`},
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {

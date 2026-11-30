@@ -242,3 +242,37 @@ func TestButtonsCallbacksAndClear(t *testing.T) {
 		t.Fatalf("callback decode %+v", u.CallbackQuery)
 	}
 }
+
+func TestSendPhotos(t *testing.T) {
+	var method, media string
+	var files []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method = r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+		}
+		media = r.FormValue("media")
+		files = nil
+		for name := range r.MultipartForm.File {
+			files = append(files, name)
+		}
+		if method == "sendMediaGroup" {
+			w.Write([]byte(`{"ok":true,"result":[{"message_id":7},{"message_id":8}]}`))
+		} else {
+			w.Write([]byte(`{"ok":true,"result":{"message_id":9}}`))
+		}
+	}))
+	defer srv.Close()
+	c, ctx := NewClient(srv.URL, "T"), context.Background()
+	id, err := c.SendPhotos(ctx, 1, []Photo{{PNG: []byte("a"), Caption: "Pehle"}, {PNG: []byte("b"), Caption: "Ab"}})
+	if err != nil || id != 7 || method != "sendMediaGroup" || len(files) != 2 ||
+		media != `[{"caption":"Pehle","media":"attach://p0","type":"photo"},{"caption":"Ab","media":"attach://p1","type":"photo"}]` {
+		t.Fatalf("group: id=%d err=%v method=%s files=%v media=%s", id, err, method, files, media)
+	}
+	if id, err := c.SendPhotos(ctx, 1, []Photo{{PNG: []byte("a")}}); err != nil || id != 9 || method != "sendPhoto" {
+		t.Fatalf("single: %d %v %s", id, err, method)
+	}
+	if _, err := c.SendPhotos(ctx, 1, make([]Photo, 11)); err == nil {
+		t.Fatal("11 photos accepted")
+	}
+}

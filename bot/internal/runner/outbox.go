@@ -66,6 +66,17 @@ func (r *Runner) execute(ctx context.Context, it store.OutboxItem) error {
 		o = r.clearButtons(ctx, it)
 	case "gh.create_issue":
 		o = r.createIssue(ctx, it)
+	case "demo.send":
+		o = r.sendDemo(ctx, it)
+	case "tg.send_photos":
+		o = r.sendPhotos(ctx, it)
+	case "gh.comment":
+		o = r.postComment(ctx, it)
+	case "gh.ship":
+		o = r.ship(ctx, it)
+	case "gh.release":
+		o = r.release(ctx, it)
+	case "noop": // a marker: "this was handled"
 	default:
 		o = outcome{err: fmt.Errorf("%w %q", errUnknownKind, it.Kind), permanent: true}
 	}

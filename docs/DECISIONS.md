@@ -1396,3 +1396,35 @@ have to re-litigate.
   - **Loop guard:** Claude comments under the App's identity, which is in `allowed_bots`. A comment by the bot now
     triggers only if it starts with `@claude` (gopal-bot's change requests); people's comments trigger with
     `@claude` anywhere.
+
+### 2026-11-30 — gopal-bot merges, tags and releases on the client's 🚀
+- **Decision:** when the client approves a demo (🚀), gopal-bot squash-merges the PR, tags the next patch version
+  (`vX.Y.Z` + 1), which runs build-windows.yml, and sends him the release once it's published.
+  - **Merge guards:** it merges only the exact commit he saw (merge with `sha`), only with CI green on it, and
+    never a PR touching `bot/` or `.github/` without Harshit's `/approve <n>`.
+  - **Hand merges:** a PR Harshit merges by hand is also tagged and released.
+- **Why:** the whole point is that the client gets small changes without waiting on Harshit; the guards keep the
+  "what he saw is what ships" promise and keep Claude out of the bot's own rules.
+- **Release numbering:** patch bumps only. Harshit tags minor/major releases himself; the bot always continues from
+  the highest `vX.Y.Z`.
+
+### 2026-11-30 — Demos come from a per-PR demo script; issues get both labels at creation
+- **Problem (issue #4 → PR #5):** the demo showed an empty Add Order form. The change (a red border when Rate < Final
+  Rate) only appears after picking a customer and an item and typing a rate. Claude's one-line block had no steps,
+  and the step language couldn't pick options or target the unlabelled Rate box. The changed-files check also added
+  three unrelated screens that import the changed `lib/markup.ts`. The HTML-comment block was also invisible on GitHub.
+- **Decision:**
+  - **The script:** every PR that changes the app ships `e2e/demos/issue-<N>.mjs` (Playwright `show(page,
+    expect)` per screen, `e2e/demos/README.md`, `claude.yml` rule 9). It reaches the change on the seed data and
+    `expect`s it, adding `data-testid`s as needed.
+  - **How CI uses it:** CI screenshots only after `show` passes on the PR. On `main` it stops at the `expect`,
+    which gives the "pehle" picture.
+  - **When it fails:** a failing or missing script fails CI, which triggers the existing auto-fix comment to
+    Claude, so a useless demo can't reach the client.
+  - **Regression:** all scripts stay and run on every PR as UI regression tests (`e2e/demos/example.mjs` is the
+    first).
+  - **Visible note:** the PR body gets a visible "## Demo" line.
+- **Duplicate Claude runs (issues #1 and #4, 4 runs each):** GitHub logged `ready-for-claude` twice when it was added
+  a second after the issue was created, so Claude was started twice. The bot now creates the issue with both
+  labels in one call. `claude.yml` also gives label runs their own per-issue group where the newest wins, while
+  comment runs still queue and are never cancelled.
