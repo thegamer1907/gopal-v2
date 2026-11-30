@@ -6,12 +6,17 @@ name: CI
 # - checks:   app unit tests (Vitest + Go, including the upgrade check that migrates every
 #             release snapshot in internal/db/testdata/upgrade) and the frontend build.
 # - bot:      gopal-bot's own tests (separate Go module in bot/).
-# - e2e-demo: runs the real app in dev mode on a seeded fake database and screenshots its
-#             screens (e2e/demo.mjs); uploads them as the `demo` artifact, which gopal-bot
-#             sends to the client (bot/docs/DESIGN.md §8.5).
+# - e2e-demo: picks the screens the PR changed (e2e/plan.mjs: Claude's <!-- demo --> block in
+#             the PR body, cross-checked against the changed files, else every screen), then
+#             runs main and the PR in turn on a seeded fake database and screenshots those
+#             screens before/after (e2e/run-demo.sh, demo.mjs). The `demo` artifact
+#             (manifest.json + before/ + after/) is what gopal-bot sends the client
+#             (bot/docs/DESIGN.md §8.5).
 
 on:
   pull_request:
+    # edited: the PR body holds Claude's demo block, so re-plan when it changes.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
@@ -46,6 +51,10 @@ jobs:
           npm test
           npm run build
 
+      - name: Demo planner tests (e2e/plan.mjs)
+        working-directory: e2e
+        run: node --test
+
       - name: Go vet and tests (incl. upgrade check)
         run: |
           go vet ./internal/... ./cmd/...
@@ -76,25 +85,29 @@ jobs:
   e2e-demo:
     needs: checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      # The app finds its database under the user config dir ($XDG_CONFIG_HOME on Linux):
-      # point that at a temp folder holding the seeded fake database.
-      XDG_CONFIG_HOME: /tmp/gopal-config
+    timeout-minutes: 40
     steps:
+      # The PR (or main, on a push) goes in pr/; on a PR, main as it was at the fork
+      # point goes in base/ for the "before" shots.
       - uses: actions/checkout@v4
+        with:
+          path: pr
+          fetch-depth: 0
+
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
 
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25"
+          cache-dependency-path: pr/go.sum
 
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            e2e/package-lock.json
 
       - name: Linux libraries for Wails (GTK + WebKit) and a virtual display
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
@@ -104,28 +117,41 @@ jobs:
 
       - name: Install dependencies
         run: |
-          (cd frontend && npm ci)
-          (cd e2e && npm ci && npx playwright install --with-deps chromium)
+          (cd pr/frontend && npm ci)
+          (cd pr/e2e && npm ci && npx playwright install --with-deps chromium)
+          if [ -d base ]; then (cd base/frontend && npm ci); fi
 
-      - name: Seed the demo database
-        run: |
-          mkdir -p "$XDG_CONFIG_HOME/gopal-v2"
-          go run ./cmd/seed -out "$XDG_CONFIG_HOME/gopal-v2/inventory.db"
-
-      - name: Start the app (dev mode, virtual display)
-        run: |
-          nohup xvfb-run -a wails dev -tags webkit2_41 > "$RUNNER_TEMP/wails.log" 2>&1 &
-          for i in $(seq 1 300); do
-            if curl -sf -o /dev/null http://localhost:34115; then echo "app is up after ${i}s"; exit 0; fi
-            sleep 1
-          done
-          echo "app did not start"; tail -50 "$RUNNER_TEMP/wails.log"; exit 1
-
-      - name: Screenshots
-        working-directory: e2e
+      - name: Plan which screens to show (e2e/plan.mjs)
         env:
+          # Via env, never inlined into the script: the PR body is untrusted text.
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir -p demo
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            printf '%s' "$PR_BODY" > body.txt
+            git -C pr diff --name-only "$BASE_SHA"...HEAD > changed.txt
+            node pr/e2e/plan.mjs --src pr/frontend/src --body-file body.txt --changed-file changed.txt > demo/plan.json
+          else
+            node pr/e2e/plan.mjs --src pr/frontend/src > demo/plan.json
+          fi
+          cat demo/plan.json
+
+      - name: Before (main)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          PLAN: ${{ github.workspace }}/demo/plan.json
           OUT: ${{ github.workspace }}/demo
-        run: node demo.mjs
+        run: |
+          if [ ! -d base/cmd/seed ]; then echo "main has no cmd/seed yet: no before shots"; exit 0; fi
+          bash pr/e2e/run-demo.sh base before
+
+      - name: After (this PR)
+        env:
+          PLAN: ${{ github.workspace }}/demo/plan.json
+          OUT: ${{ github.workspace }}/demo
+        run: bash pr/e2e/run-demo.sh pr after
 
       - name: Upload demo
         if: always()
@@ -135,7 +161,3 @@ jobs:
           path: demo/
           if-no-files-found: warn
           retention-days: 14
-
-      - name: App log (on failure)
-        if: failure()
-        run: tail -100 "$RUNNER_TEMP/wails.log" || true
