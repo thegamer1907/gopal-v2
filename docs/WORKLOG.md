@@ -66,7 +66,11 @@ block + changed-files check; DECISIONS "The demo shows only the PR's screens").
 sends the before/after demo, ships on 🚀 (merge + tag + release), sends ✏️ changes to Claude, and releases hand
 merges (DECISIONS 2026-11-30). Details are in `bot/docs/WORKLOG.md`. Uncommitted.
 
-**Next steps:** point the GitHub App's webhook at the smee channel, then a real request end to end.
+**Late night:** first full cycle worked: the client's request (red outline when Rate < Final Rate) → issue #4 →
+PR #5 → CI demanded a demo script → Claude added it → demo on the phone → 🚀 → merged, tagged and released as
+**v0.15.2** by the bot. Details are in `bot/docs/WORKLOG.md`.
+
+**Next steps:** bot M7 (spending cap and `/pause` first), then M8 (hosting).
 
 ---
 

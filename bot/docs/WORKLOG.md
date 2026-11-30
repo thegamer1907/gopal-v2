@@ -4,6 +4,26 @@ Newest entry on top. Each entry covers what was done, any decisions, what was ve
 
 ---
 
+## 2026-11-30 (late night) — M6 works end to end: request → demo → 🚀 → v0.15.2 released
+**What happened (issue #4 → PR #5, red outline on an Add Order row when Rate < Final Rate):**
+1. `main` (with demo scripts) was merged into PR #5 by hand; there was one docs conflict in DECISIONS.md, and both
+   sides were kept.
+2. CI `e2e-demo` failed: "changes the app but has no demo script". `example.mjs` passed as a regression test on GitHub.
+3. The bot posted `@claude CI failed … e2e-demo`. Exactly one Claude run (37 s) added `e2e/demos/issue-4.mjs` and
+   `data-testid`s on the row and the Rate box.
+4. CI went green. The demo was sent at 22:12:57: "Ab" shows Rate ₹1 with the red outline, "Pehle" (main) shows the
+   same customer and item at ₹7.5. Voice note sent. Harshit got a copy, with the unshown screens noted.
+5. 🚀: merged as `17f43cc` (22:15:55), tagged `v0.15.2` (22:15:56), build-windows succeeded, release published
+   22:18:48, request marked released 22:18:51.
+
+**Known polish:** the "before" run stops when the script reaches a `data-testid` that only exists on the PR, so
+"pehle" showed the prefilled ₹7.5 rather than ₹1 without the outline. The guide could ask for selectors that exist on
+main for reaching the state, with new test ids only in the final checks.
+
+**Next:** M7 (spending cap and `/pause` first), then M8 hosting.
+
+---
+
 ## 2026-11-30 (night) — First real M6 run: duplicate Claude runs, useless demo; fixed
 **Found (issue #4 → PR #5, red border when Rate < Final Rate):**
 - 4 Claude runs again: GitHub logged and sent `ready-for-claude` twice (event ids show it; same on issue #1). The

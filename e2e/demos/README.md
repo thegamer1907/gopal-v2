@@ -40,8 +40,15 @@ At most 4 screens. Each `show` gets a fresh copy of its route and must finish wi
   "Rusk 300g"; the purchase bill "ST/26-27/101". Don't depend on today's date beyond what the seed gives.
 - **End with `expect` on the change itself** (a class, a text, a value, a column header). A script that just opens
   a screen proves nothing.
-- **Add `data-testid` to the elements you change or add,** and target them with `page.getByTestId(…)`. Otherwise
-  prefer `getByRole`, `getByPlaceholder` and `getByText` over CSS classes.
+- **Make "before" show the same moment.** The script also runs on `main`, which has none of your new
+  `data-testid`s or elements. So reach the state (pick, type, click) with handles that already exist on `main`, and
+  use your new test ids **only in the final `expect`s**. Otherwise the "before" run stops early, and its picture
+  isn't comparable. Issue #4's "pehle" showed the prefilled rate instead of the ₹1 typed in "ab". For an unlabelled
+  box that already exists, use its position: on Add Order the first line's boxes are item, Qty, Pack Size, Rate,
+  so the Rate box is `page.getByRole('row').nth(1).getByRole('textbox').nth(3)` (row 0 is the header). Check the
+  order in the component for other screens.
+- **Add `data-testid` to the elements you change or add,** and assert on them with `page.getByTestId(…)`. To
+  reach the state, prefer `getByRole`, `getByPlaceholder` and `getByText` over CSS classes (see the next rule).
 - **App patterns:**
   - **Pickers** (customer, company, item): type into the box, then click the option. Options are buttons whose
     text starts with the name.
