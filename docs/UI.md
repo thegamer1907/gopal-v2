@@ -561,3 +561,6 @@ _None blocking._
   column header is sticky. `Table` gained an optional `containerClassName` so the dialog can
   make the table's own container the scroller (its default `overflow-x-auto` wrapper would
   otherwise break `sticky`).
+
+### Add Order: below-cost warning
+- A line row whose Rate is lower than its Final Rate is outlined in red (live as Rate is typed or prefilled; also on edit order). No border without a Rate or a Final Rate. Save is not blocked.

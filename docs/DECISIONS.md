@@ -1396,3 +1396,7 @@ have to re-litigate.
   - **Loop guard:** Claude comments under the App's identity, which is in `allowed_bots`. A comment by the bot now
     triggers only if it starts with `@claude` (gopal-bot's change requests); people's comments trigger with
     `@claude` anywhere.
+
+### 2026-11-30 — Add Order: red row border when Rate is below Final Rate (issue #4)
+- **Decision:** a line gets a red outline round the whole row when its Rate is lower than its Final Rate (latest purchase final rate + markup). No border for empty Rate, no Final Rate (never purchased), or Rate equal/above. Warning only; save is not blocked; exports/reports unchanged. Logic: isBelowFinalRate / lineFinalRate in lib/markup.ts.
+- **Why:** the client wants to notice selling below cost. Compared at the 2 decimals shown, so a Rate that looks equal to Final Rate never turns red.
