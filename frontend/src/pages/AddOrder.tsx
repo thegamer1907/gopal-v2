@@ -42,7 +42,7 @@ import {Input} from '@/components/ui/input';
 import {cn} from '@/lib/utils';
 import {num, fmt, fmtQty} from '@/lib/purchaseBill';
 import {calcOrderLine} from '@/lib/salesOrder';
-import {applyMarkup, effectiveMarkup, finalRateByItem} from '@/lib/markup';
+import {applyMarkup, effectiveMarkup, finalRateByItem, isBelowFinalRate, lineFinalRate} from '@/lib/markup';
 import {formatDate, todayDate, parseDate, displayDate} from '@/lib/date';
 
 // Add Order — first piece of the Order Book / Sales feature. Header (Customer, Date)
@@ -530,11 +530,14 @@ export function AddOrder() {
                             <tbody className="[&>tr>td]:px-2 [&>tr>td]:py-1.5 [&>tr>td]:align-middle">
                                 {lines.map((line, i) => {
                                     const c = calc(line);
+                                    // Red border round the whole row when selling below Final Rate.
+                                    const belowCost = isBelowFinalRate(line.rate, lineFinalRate(line.item, finalRates));
                                     return (
                                         <tr
                                             key={line.id}
                                             ref={i === lines.length - 1 ? lastRowRef : undefined}
-                                            className="border-t"
+                                            className={cn('border-t', belowCost && 'outline outline-2 -outline-offset-2 outline-red-500')}
+                                            data-below-cost={belowCost || undefined}
                                         >
                                             <td>
                                                 <ItemCombobox
