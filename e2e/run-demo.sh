@@ -15,12 +15,18 @@ LOG=/tmp/wails-$LABEL.log
 rm -rf "$CFG" && mkdir -p "$CFG/gopal-v2"
 (cd "$APP_DIR" && go run ./cmd/seed -out "$CFG/gopal-v2/inventory.db")
 
-# setsid: the app, vite and Xvfb share one process group, stopped together below.
-(cd "$APP_DIR" && XDG_CONFIG_HOME=$CFG setsid xvfb-run -a wails dev -tags webkit2_41 > "$LOG" 2>&1) &
+# setsid makes the app (xvfb-run, wails, vite, the app binary) a process group of its own,
+# whose id is APP_PID, so stop() can end all of it without touching this script or the
+# CI runner. It must be started directly (not in a subshell), or $! isn't the leader.
+cd "$APP_DIR"
+XDG_CONFIG_HOME=$CFG setsid xvfb-run -a wails dev -tags webkit2_41 > "$LOG" 2>&1 < /dev/null &
 APP_PID=$!
+cd - > /dev/null
 stop() {
-  kill -- -"$(ps -o pgid= "$APP_PID" | tr -d ' ')" 2>/dev/null || true
-  pkill -f "wails dev" 2>/dev/null || true
+  if [ "$(ps -o pgid= "$APP_PID" 2>/dev/null | tr -d ' ')" = "$APP_PID" ]; then
+    kill -- -"$APP_PID" 2>/dev/null || true
+  fi
+  pkill -f "wails dev -tags" 2>/dev/null || true
   for _ in $(seq 1 30); do
     curl -sf -o /dev/null http://localhost:34115 || return 0
     sleep 1
