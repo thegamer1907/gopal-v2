@@ -145,3 +145,5 @@ The Go/frontend boundary is the core concept here:
 - `wails.json` — Project config (name, build scripts, author)
 - `frontend/src/App.tsx` — Main React component
 - `docs/` — Durable cross-session project context (source of truth)
+- `bot/` — **gopal-bot**, the Telegram assistant (separate Go module, own `bot/CLAUDE.md` and `bot/docs/`).
+  Work there follows `bot/CLAUDE.md`; it is not part of the Wails app build.

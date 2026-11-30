@@ -1,0 +1,179 @@
+// Package runner wires the bot's core loop (bot/docs/DESIGN.md §2):
+//
+//	Telegram poller ─► inbox (deduped) ─► worker ─► outbox (idempotent) ─► executor ─► Telegram / Claude
+//
+// Every input is persisted before it's acknowledged, every side effect is persisted
+// before it's attempted, so a crash at any point loses nothing and repeats nothing
+// (except a message send that succeeded right before a crash: Telegram has no
+// idempotency key, so that one send is at-least-once).
+//
+// Slow work (a Claude turn) is itself an outbox job, so no SQLite transaction is held
+// open while waiting on the network.
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"math"
+	"math/rand/v2"
+	"time"
+
+	"github.com/thegamer1907/gopal-v2/bot/internal/agent"
+	"github.com/thegamer1907/gopal-v2/bot/internal/speech"
+	"github.com/thegamer1907/gopal-v2/bot/internal/store"
+)
+
+// Roles is the allowlist: Telegram user ID → "client" | "admin". It comes from
+// config and is authoritative; the users table only gives allowlisted users a row id.
+type Roles map[int64]string
+
+// Updater and Sender are the Telegram methods the runner needs (fakes in tests).
+type Updater interface {
+	GetUpdates(ctx context.Context, offset int64, timeout time.Duration) ([]json.RawMessage, error)
+}
+
+type Sender interface {
+	SendMessage(ctx context.Context, chatID int64, text string) (int64, error)
+	SendChatAction(ctx context.Context, chatID int64, action string) error
+	SendVoice(ctx context.Context, chatID int64, ogg []byte, seconds int) (int64, error)
+	DownloadFile(ctx context.Context, fileID string) ([]byte, error)
+}
+
+// Responder is the intake agent (fake in tests).
+type Responder interface {
+	Respond(ctx context.Context, t agent.Turn) (agent.Result, error)
+	Summarize(ctx context.Context, prev string, older []agent.HistMsg) (string, agent.Usage, error)
+}
+
+type Runner struct {
+	Store   *store.Store
+	Roles   Roles
+	Updater Updater
+	Sender  Sender
+	Agent   Responder
+	// Voice is the speech layer; nil disables voice (voice notes get a fixed reply).
+	Voice *speech.Service
+	Log   *slog.Logger
+	// MaxVoiceSeconds rejects longer voice notes (default 300).
+	MaxVoiceSeconds int
+	// VoiceRetryable classifies speech-provider errors (default: everything retryable).
+	VoiceRetryable func(error) bool
+
+	PollTimeout  time.Duration // long-poll timeout (default 30s)
+	MaxAttempts  int           // outbox attempts before dead (default 8)
+	InboxRetries int           // inbox processing attempts before parking (default 5)
+	Backoff      func(attempt int) time.Duration
+	// Retryable classifies Telegram send errors; default treats every error as retryable.
+	Retryable func(error) bool
+
+	// Conversation window: at most HistoryMax messages are sent verbatim; when more
+	// have piled up since the last summary, all but the newest HistoryKeep are folded
+	// into the summary.
+	HistoryMax  int // default 40
+	HistoryKeep int // default 20
+	// TurnTimeout bounds one agent turn (default 3 minutes).
+	TurnTimeout time.Duration
+	// TypingEvery is the "typing…" heartbeat interval (default 4s; Telegram shows it ~5s).
+	TypingEvery time.Duration
+
+	wakeWorker chan struct{}
+	wakeOutbox chan struct{}
+}
+
+func (r *Runner) defaults() {
+	if r.PollTimeout == 0 {
+		r.PollTimeout = 30 * time.Second
+	}
+	if r.MaxAttempts == 0 {
+		r.MaxAttempts = 8
+	}
+	if r.InboxRetries == 0 {
+		r.InboxRetries = 5
+	}
+	if r.Backoff == nil {
+		r.Backoff = JitteredBackoff
+	}
+	if r.Retryable == nil {
+		r.Retryable = func(error) bool { return true }
+	}
+	if r.HistoryMax == 0 {
+		r.HistoryMax = 40
+	}
+	if r.HistoryKeep == 0 {
+		r.HistoryKeep = 20
+	}
+	if r.TurnTimeout == 0 {
+		r.TurnTimeout = 3 * time.Minute
+	}
+	if r.TypingEvery == 0 {
+		r.TypingEvery = 4 * time.Second
+	}
+	if r.MaxVoiceSeconds == 0 {
+		r.MaxVoiceSeconds = 300
+	}
+	if r.VoiceRetryable == nil {
+		r.VoiceRetryable = func(error) bool { return true }
+	}
+	if r.Log == nil {
+		r.Log = slog.Default()
+	}
+	if r.wakeWorker == nil {
+		r.wakeWorker = make(chan struct{}, 1)
+		r.wakeOutbox = make(chan struct{}, 1)
+	}
+}
+
+// Backoff is exponential: 1s, 2s, 4s … capped at 10 minutes. Deterministic, for tests;
+// production uses JitteredBackoff.
+func Backoff(attempt int) time.Duration {
+	d := time.Duration(math.Pow(2, float64(attempt))) * time.Second
+	if d <= 0 || d > 10*time.Minute {
+		return 10 * time.Minute
+	}
+	return d
+}
+
+// JitteredBackoff adds up to +20% random jitter to Backoff so retries don't align.
+func JitteredBackoff(attempt int) time.Duration {
+	d := Backoff(attempt)
+	return d + time.Duration(rand.Int64N(int64(d)/5+1))
+}
+
+// Run starts the poller, worker and executor and blocks until ctx is cancelled.
+// It drains anything left from a previous run first.
+func (r *Runner) Run(ctx context.Context) {
+	r.defaults()
+	done := make(chan struct{}, 3)
+	go func() { r.pollLoop(ctx); done <- struct{}{} }()
+	go func() { r.loop(ctx, r.wakeWorker, r.ProcessInbox); done <- struct{}{} }()
+	go func() { r.loop(ctx, r.wakeOutbox, r.RunOutbox); done <- struct{}{} }()
+	for range 3 {
+		<-done
+	}
+}
+
+// loop runs step on every wake-up and at least once a second (to pick up retries
+// whose backoff has elapsed and anything left over after a crash).
+func (r *Runner) loop(ctx context.Context, wake <-chan struct{}, step func(context.Context) error) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		if err := step(ctx); err != nil && ctx.Err() == nil {
+			r.Log.Error("loop step failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		case <-t.C:
+		}
+	}
+}
+
+func poke(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}

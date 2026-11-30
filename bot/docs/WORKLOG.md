@@ -1,0 +1,303 @@
+# gopal-bot Work Log
+
+Newest entry on top. Each entry covers what was done, any decisions, what was verified and how, and next steps.
+
+---
+
+## 2026-11-30 (night) — M3 voice verified live on a phone
+**Did:** Harshit put the Sarvam key in `bot/.env`. The first key was rejected (HTTP 403 `invalid_api_key_error`)
+and was replaced; a free probe now returns 400, which means the key is accepted. The bot was recreated with voice on.
+
+**Verified (real phone, real Sarvam + Claude):** a 3 s Hindi voice note was transcribed correctly, and the reply
+arrived as a voice bubble followed by the text. Harshit rated both the transcription and the TTS voice as good.
+Timings from the logs:
+- STT: 1.4 s (`hi-IN`, 49 chars)
+- agent turn: 3.2 s, one iteration; cold cache write, $0.12
+- TTS + `sendVoice`: 4.9 s, 10 s bubble, 32 KB
+
+That is about 10 s from the voice note arriving to the voice reply going out.
+
+**Decisions:** keep `codemix` and `simran_enhi_customer`. The paid spike (`cmd/voicespike`) is skipped because
+live use is the test. It can still be run if transcripts go wrong.
+
+**Not verified yet:** a long note (over 25 s), which uses the silence split, with real speech (the split itself was
+tested with ffmpeg in Docker). Also not yet tried: noisy audio, and the client's own voice and phone.
+
+**Next steps:**
+1. Send one 40–60 s Hinglish voice note to exercise the split path. Then the client tries it for real.
+2. M4: photos and documents.
+
+---
+
+## 2026-11-30 (evening) — M3 voice built; spike waiting on a Sarvam key and real voice notes
+**Did:**
+- `internal/speech`:
+  - `STT`/`TTS` interfaces, plus `Service`, which splits long notes, transcribes the pieces in parallel and joins them
+    in order; splits long replies at sentence ends; and speaks them as one OGG/Opus note
+  - `SplitSentences`, and `AppKeyterms` (≤ 50 app terms)
+- `speech/sarvam`: STT (multipart, saaras:v4, auto-detect, codemix, keyterms) and TTS (bulbul:v4-flash, WAV,
+  preprocessing). Typed `APIError`, `Retryable`, and the key never appears in errors.
+- `speech/audio` (ffmpeg): `SplitForSTT` cuts at `silencedetect` pauses (`CutPoints`: latest pause in the window,
+  no tiny pieces, otherwise a hard cut); `WAVsToOggOpus` uses libopus 24k, reports the duration, and enforces 1 MB.
+- `telegram`: typed `Voice`; `DownloadFile` (getFile plus download, ≤ 20 MB, token redacted); `SendVoice`
+  (multipart audio/ogg + duration). Audio files are no longer treated as voice notes.
+- `store` migration 9: `messages.tg_file_id`, `voice_seconds`, `lang`; plus `SetTranscript`, `MessageByID`, and
+  `LatestAnswerableInbound`, which replaces the text-only check: a transcribed voice note now counts as newer.
+- `runner`: `voice.transcribe` and `tg.send_voice` jobs (the voice bubble goes before the text; a TTS failure still
+  sends the text), the echo prefix, a `record_voice` action, and separate replies for too-long notes, unheard notes,
+  STT failure (plus an admin note) and voice switched off.
+- `agent`: voice-mode prompt section, `(voice)` history marker, Devanagari required for the client in voice mode
+  (bounced once), and `echo_transcript` rules.
+- Config: `SARVAM_API_KEY` (optional; voice is off without it), `SARVAM_STT_MODE`, `SARVAM_TTS_MODEL`,
+  `SARVAM_TTS_SPEAKER`, `VOICE_MAX_SECONDS`.
+- `cmd/voicespike`: transcribes received voice notes in both modes, whole and split, and renders a sample reply
+  in 7 candidate voices.
+
+**Decisions / findings:**
+- Sarvam returns no transcript confidence, so the "low-confidence → confirm" step is dropped and the
+  "Maine suna" echo is the safety net.
+- Always request WAV from TTS and transcode ourselves (the opus container is undocumented).
+- Default speaker is `simran_enhi_customer` until Harshit picks one by ear.
+
+**Fixed while building:**
+- `SplitSentences` cut a word in half ("paanc|h") when a sentence was longer than the limit. Fixed, with a test.
+- With voice off, a voice note would have got the new "I understand voice notes" text. It now has its own
+  voice-off message.
+
+**Verified:**
+- `go vet` clean, `go test -race ./...` green (10 packages), with new tests for Sarvam request shapes and errors,
+  the speech service, cut points, the ffmpeg log parser, Telegram download/sendVoice, voice store columns, and runner
+  voice flows (voice-then-text order, echo, admin English voice, silent note, STT failure, TTS failure, disabled,
+  too long, text-then-voice).
+- **Real ffmpeg round trip in Docker:** a 70 s note was split at pauses and rejoined to OggS, ~70 s, under 1 MB.
+- The dev bot was rebuilt and restarted; it logs "voice disabled: SARVAM_API_KEY not set".
+
+**Not verified:** real Sarvam calls and a real phone round trip (no key yet).
+
+**Next steps:**
+1. Harshit: put `SARVAM_API_KEY` in `bot/.env`, and have the client send 5–10 real voice notes to the bot: short
+   questions, one or two long ones (over 30 s), one with background noise.
+2. Spike, a few rupees, with Harshit's OK: `go run ./cmd/voicespike -db <copy> -out <dir>` to compare codemix and
+   transcribe and test whole vs split on long notes; `-voices` to pick a speaker by ear. Record the results here
+   and in DESIGN §4.
+3. `make up` with the key, then a real voice round trip from both phones.
+
+---
+
+## 2026-11-30 (later) — M2 eval built and run; v1 prompt live; tuning paused
+**Did:**
+- Built the Q&A eval. Full write-up, results and how to resume are in **`bot/docs/EVAL.md`**.
+  - 29 cases written from the docs (`bot/eval/qa/cases.json`; Harshit reviewed them).
+  - Runner `bot/cmd/eval`. It calls the real `agent.Respond`, with docs pinned to `84e1551`.
+  - Grading: code checks plus an Opus 5.5 judge. Harshit approved it at the pilot.
+  - Results go to `.claude/hillclimb/bot-qa/`.
+- Agent changes:
+  - `Result` now carries `Trace`, `ToolCalls`, `Rewrites` and `StopReason`.
+  - `agent.UsageFromMessage` and `agent.RunReadTool` are exported for the eval.
+- Grader fixes found by the pilot:
+  - the judge gets the docs digest, and re-runs the bot's searches and reads to see exactly what it saw
+  - one case first to warm the cache, then the rest in parallel
+  - `-regrade` and `-selftest` modes
+- Harshit's behaviour decisions: forward requests right away even when ambiguous, forward follow-ups, never
+  promise. They're encoded in the cases and in **v1**.
+- **v1** is the live bot:
+  - prompt: those three rules
+  - code: the word limit also bounces plain-text replies
+
+**Results** (58 answers each): baseline 96.6% (56/58) → v1 91.4% (53/58). That's within noise (±7–10 points).
+- v1 fixed the unauthorised promise and the 105-word admin reply.
+- v1 regressed by forwarding "GST return bhi file kar doge?" (2/46 false alarms).
+- The other v1 failures look like variance: doc-internal names leaked, a wrong "last month" date, an
+  unneeded sort instruction.
+- About $3.50 spent in total, including about $0.42 I wasted on parallel cache writes (now fixed).
+
+**Decision (Harshit):** stop tuning for now and resume with real client messages. v1 stays live, and the
+untested v2 ideas are queued in EVAL.md.
+
+**Verified:**
+- `go vet` clean, `go test -race ./...` green, including new tests for the trace and counters, plain-text
+  bounce, code checks, evidence rebuilt from a clipped trace, and the case file.
+- Grader self-test passes 6/6 (oracle, true extra detail, invented detail, empty, "Pata nahi.", wrong question).
+- The dev bot was rebuilt and restarted on v1.
+
+**Next steps:**
+1. Real usage: Harshit and the client use the bot. Collect bad or odd replies; they become eval cases
+   (EVAL.md → "Adding real cases").
+2. Then v2 from the queued ideas: "can the app do X?" questions aren't forwarded; plain words instead of
+   doc-internal names; a Devanagari bounce. Measure it with `make eval VARIANT=v2`.
+3. M3: voice (Sarvam), starting with the spike on real voice notes.
+
+Nothing is committed. If the eval is committed later, the intended set is `bot/cmd/eval`, `bot/eval/qa`, and
+`.claude/hillclimb/bot-qa/` minus what `.gitignore` excludes (traces, `.docs`, `report.html`, backups).
+
+---
+
+## 2026-11-30 — Shorter replies, real `notify_admin`, `/start` greeting
+**Why:** Harshit's real-phone test found the answers too verbose. His admin replies were 120–175 words, with bullet lists,
+`**bold**` that Telegram showed literally, and "Source: … I haven't opened the code" footers. A real run also showed the
+bot telling the client "Maine Harshit ko bata diya hai" while M2 had no way to notify anyone.
+
+**Did:**
+- Prompt v2 (`internal/agent/prompt.go`):
+  - a "Length" section: answer only what was asked; no preamble, closing offers, Source lines or caveats; no extra
+    detail (column positions, badges, formulas); plain text only
+  - targets: client 1–2 sentences, ≤40 words; admin 1–3 sentences, ≤60 words
+  - one good example reply per role, plus a second client example
+  - the client is no longer called "Papa" (just "aap"/"ji")
+- **Hard length limit in code:** a `reply` over 60 words (client) or 70 words (admin) goes back to the model once with
+  "too long, rewrite in ≤ N words". A second over-long reply is accepted rather than looping.
+- `agent.PlainText` runs on every reply (admin too): it strips `**`/`__`, `#` headings, and turns `-`/`*` bullets into `•`.
+- **`notify_admin` tool**, the first tool from DESIGN §5.3:
+  - the client's change requests and bug reports become an English note with his words quoted
+  - it reaches Harshit as "📝 From the client: …", queued in the same transaction as the reply
+  - at most 2 per turn, duplicates removed, refused in the admin's own chat
+  - the prompt allows "I've told Harshit" only after the tool has been called
+- `/start` gets a fixed greeting per role, with no model call.
+- `cmd/ask` prints admin notes.
+
+**Verified:**
+- `go vet` clean, `go test -race ./...` green. New tests cover the bounce (once, then accept), the role limits,
+  `notify_admin` (dedupe, refused for admin), note delivery to the admin chat, `/start`, and `PlainText`.
+- **Real API** (Sonnet 5.5, real docs) via `make ask`, 4 rounds while tuning. Final round:
+  - client answers 30–45 words in natural Roman Hindi; "GST kitna bana?" correctly says the bot can't see data and
+    points to Reports → Purchase Summary
+  - the phone-number request produced a real admin note with his quote and an open question about which screen
+  - admin answers 55–60 words; the markup question was bounced once and came back at 55 words
+- Cache works as designed: about $0.12 for the first call after a prompt change (the 1h cache write), then about
+  $0.005 per question. Total spent on tuning was about $0.56.
+- The dev bot was rebuilt and restarted with `docker compose up -d --build`. It loaded docs from disk and is running
+  on `claude-sonnet-5-5`.
+
+**Next steps:**
+1. Harshit and the client keep using it from their phones. Send me any reply that's still too long, too short, or wrong.
+2. The M2 eval (~20 real questions) is still pending Harshit's OK. It costs about $0.25 now, with the cache.
+3. Then M3: voice.
+
+---
+
+## 2026-11-29 (evening) — Model switched to Sonnet 5.5, 1-hour prompt cache
+**Why:** API usage is billed separately from Harshit's Claude subscription. On Opus with a 5-minute cache, most of
+Dad's spread-out messages would have paid to write the ~20k-token fixed prompt block each time (about $0.10–0.15 a question).
+**Did:**
+- Default model is now `claude-sonnet-5-5` (`config.DefaultModel`). Override with `ANTHROPIC_MODEL`.
+- The tools + prompt + digest breakpoint now uses `ttl: "1h"`. The automatic per-turn breakpoint stays 5 minutes,
+  placed after it as the API requires.
+- Cost accounting prices 1h cache writes at 2× input and 5m writes at 1.25×, using `usage.cache_creation`.
+  The Sonnet 5.5 price row was added.
+- Updated: DESIGN D3, PLAN, `.env.example`, and the root DECISIONS entry.
+
+**Verified:** `go vet` clean, `go test -race ./...` green. The request-shape test asserts `"ttl":"1h"` and the Sonnet
+model, and a new test checks the cost formula for a mix of 1h and 5m writes. Not yet run against the real API (no key).
+
+**Next steps:** unchanged. Add the key, `make up`, and try questions on the phone. Watch `docker compose logs` for
+`cache_write` on the first question and `cache_read` on the follow-ups.
+
+---
+
+## 2026-11-29 (later) — M1 verified on a phone; M2 (agent Q&A) built
+**M1:** Harshit ran it with a real dev bot and confirmed the echo works on Telegram.
+
+**Did (M2):**
+- `internal/appdocs`: downloads the public gopal-v2 tarball (no git), keeps docs/frontend/Go files
+  (not `bot/`, bindings or tests), swaps it in atomically, and keeps the old copy if a refresh fails.
+  - Search: case-insensitive, ranked by how many query words a line matches, `docs/` first, with the
+    markdown section heading.
+  - Read: sandboxed to indexed files, at most 400 lines.
+  - Digest: FEATURES.md + UI.md, about 70 KB.
+- `internal/agent`: a manual tool loop on `anthropic-sdk-go/v2` v2.15.0 using the beta Messages API.
+  - Request settings: Opus 5.5, adaptive thinking, effort `low`, server-side fallbacks `"default"`.
+  - Caching: an explicit breakpoint after tools + system prompt + digest, plus automatic caching for
+    later iterations.
+  - Tools: `search_app_docs`, `read_repo_file`, and `reply` (strict, all fields required). Calling
+    `reply` ends the turn.
+  - If the model answers in plain text without `reply`, the text is accepted.
+  - Refusal, the iteration cap (8) and unusable output are typed errors.
+  - Client replies go through `ForClient`, which strips code and paths.
+  - `Summarize` maintains the rolling summary.
+  - System prompt v1 is in `prompt.go`: Roman Hindi to Papa, English to Harshit, docs-first, no jargon.
+- `internal/runner`: text messages now go to an `agent.respond` outbox job instead of the echo.
+  - A newer text message supersedes an older job; a newer voice note does not.
+  - Typing heartbeat every 4 s.
+  - History window of 20–40 messages, with the rolling summary for older ones.
+  - Usage is logged to `llm_usage` and to the logs, with an estimated cost.
+  - Retries: 3 at most, transient errors only. On giving up, the user gets an apology and admin gets a note.
+  - Voice, photo and documents get a fixed "text only for now" reply.
+- `internal/store`: migrations 7 (`llm_usage`) and 8 (`summaries`); `AddMessage` now returns its id.
+- `internal/telegram`: `sendChatAction`, and `SplitText` (rune-safe, splits replies over 4096 chars).
+- `internal/config`: `ANTHROPIC_API_KEY` (required), `ANTHROPIC_MODEL`, `AGENT_MAX_ITERATIONS`,
+  `APPDOCS_REFRESH`, `APPDOCS_TARBALL_URL`.
+- `cmd/ask`: dev tool. `-search` needs no key; with a key it runs one real turn and prints its cost.
+  `make ask Q=...` runs it.
+
+**Fixed while testing:**
+1. On first boot the bot answered before the docs finished downloading. It now waits for the first
+   download when there's no copy on disk.
+2. A text job could be marked superseded by a newer *voice* message and then never answered. Now only
+   newer text supersedes. There's a test for this.
+
+**Verified:**
+- `go vet` clean and `go test -race ./...` passes in all 6 packages.
+  - New agent tests: the tool loop, the request shape, the cached prefix staying byte-identical
+    across turns and users, the plain-text fallback, sanitizing, bouncing an empty reply back to the
+    model, the iteration cap, refusal, docs unavailable, and the read sandbox.
+  - New runner tests: one answer for a burst of messages, history across turns, voice gets the
+    fixed reply, text followed by voice, permanent failure (apology + admin note), transient failure
+    then recovery, giving up after 3, summary folding and reuse, and retryable error classification.
+- Live search against the real gopal-v2 tarball: 92 files, sensible hits.
+- Docker image rebuilt. Container end-to-end test against a fake Telegram plus a fake Claude
+  (`ANTHROPIC_BASE_URL`): docs loaded before the first message, the digest is in the cached system
+  block, a real search result reached the model, typing was shown, the reply was sent with the path
+  stripped, and no secrets appeared in the logs.
+
+**Not verified:** real Claude output quality (no API key on this machine) and a real phone conversation.
+
+**Next steps:**
+1. Harshit: add `ANTHROPIC_API_KEY` to `bot/.env`, then `make up` (rebuilds the image). The running M1
+   container won't start under the new code without a key.
+2. Try a few questions as Papa and as admin. `make ask Q="..."` also works without Telegram.
+3. Build the M2 eval: about 20 real "how do I…" questions with expected answers. It costs money, so
+   only with Harshit's OK.
+4. Then M3: voice in and out (Sarvam), starting with the spike on real voice notes.
+
+---
+
+## 2026-11-29 — M1 skeleton built
+**Did:**
+- `bot/go.mod` (module `github.com/thegamer1907/gopal-v2/bot`, go 1.25, only dependency `modernc.org/sqlite`).
+- `internal/config`: env config. Fails fast and lists every problem at once; client and admin must be different users.
+- `internal/store`: SQLite with an append-only migrations slice (same policy as gopal-v2). Tables `users`, `inbox`,
+  `outbox`, `messages`, `events`, `settings`. Timestamps are Unix ms. There's a `Tx` helper, so a handler and its
+  "done" mark commit together.
+- `internal/telegram`: minimal raw-HTTP Bot API client (`getUpdates`, `sendMessage`, `deleteWebhook`).
+  - Errors never contain the bot token (Go's `*url.Error` embeds the full URL, so it's redacted).
+  - `Retryable`: network errors, 429 and 5xx are retried. 400 and 403 (e.g. the bot was blocked) are permanent.
+  - Honours `retry_after`.
+- `internal/runner`:
+  - Poller: stores each update in the inbox, then advances the offset (kept in `settings`).
+  - Worker: one transaction per inbox item, items handled in order. A failing item is retried, then parked after 5 tries.
+  - Executor: idempotent outbox, backoff 1s → 2s → … capped at 10 min, +20% jitter. Max 8 attempts, then `dead`.
+  - Allowlist from config. Unknown senders and group chats are written to `events` with no reply. Echo is `client: …` / `admin: …`.
+- `cmd/gopal-bot`: calls `deleteWebhook` on start, uses JSON slog, shuts down gracefully on SIGTERM.
+- `Dockerfile` (static binary + ffmpeg, non-root, `/data` volume), `docker-compose.yml`, `.env.example`, `Makefile`,
+  `.gitignore`, `.dockerignore`.
+
+**Verified:**
+- `go vet` is clean. `go test -race ./...` passes in all 4 packages. The tests cover:
+  - allowlist and roles, including the ignored stranger and the ignored group chat
+  - a re-delivered update handled only once
+  - a restart after polling but before processing, and a restart after processing but before sending, each sending exactly once
+  - retry with backoff, `retry_after`, a permanent error going dead, max attempts going dead
+  - migrations re-run on an existing file without data loss, inbox dedupe and poison-item parking, outbox idempotency, transaction rollback
+- The Docker image builds (187 MB).
+- Container smoke test against a fake Telegram API on the host:
+  - client and admin each got exactly one echo; the stranger was ignored and logged
+  - the deliberately re-delivered update wasn't echoed twice
+  - `docker restart`: clean shutdown, state kept on the volume, only the new message echoed after restart
+  - the token never appeared in logs
+
+**Not verified:** a real phone and real Telegram. That needs a dev bot token and the two user IDs in `bot/.env`.
+
+**Next steps:**
+1. Harshit: create `@<something>_dev_bot` with @BotFather, put the token and the two numeric user IDs in `bot/.env`,
+   run `make up` (or `make run`), and message the bot from both phones plus a third account.
+2. M2: agent Q&A in Roman Hindi (gopal-v2 docs clone, search/read tools, Opus 5.5 tool loop, `reply` tool).

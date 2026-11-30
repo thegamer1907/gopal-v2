@@ -6,6 +6,33 @@ reads the top entry first.
 
 ---
 
+## 2026-11-29 — gopal-bot: design approved, M1 + M2 built
+**Did:** Phase 0 design for the Telegram assistant ("gopal-bot"). Per DECISIONS 2026-11-29 it lives in `bot/` as a separate
+Go module (`bot/docs/DESIGN.md`, `bot/docs/PLAN.md`, `bot/CLAUDE.md`). Harshit approved the design. Built **M1**: env config,
+SQLite store (inbox/outbox/messages/events/settings), raw-HTTP Telegram client, long-poll → inbox → worker → outbox runner,
+allowlist + roles, text echo, Dockerfile + compose. Details in `bot/docs/WORKLOG.md`. **The Wails app is unchanged.** Uncommitted.
+
+**Later the same day:** Harshit verified M1 on a real phone. M2 is built: Claude (Opus 5.5) answers
+"how do I…" questions in Roman Hindi from this repo's docs. Its real-model check is waiting for an API key;
+details in `bot/docs/WORKLOG.md`.
+
+**2026-11-30:** after Harshit's real test, the bot runs on Sonnet 5.5 with a 1h prompt cache (see DECISIONS). Replies are
+much shorter (prompt v2 plus a hard word limit). Change requests now reach Harshit via `notify_admin`. Details in `bot/docs/WORKLOG.md`.
+
+**Later on 2026-11-30:** the M2 Q&A eval was built and run (baseline 96.6% → v1 91.4%, within noise). v1 is live
+because it fixes an unauthorised promise to the client and over-long replies. Harshit paused tuning until there's
+real usage. Everything is in `bot/docs/EVAL.md`.
+
+**Evening:** M3 (voice) is built and tested, including a real ffmpeg round trip in Docker. Voice stays off until
+`SARVAM_API_KEY` is set, and the spike with real voice notes is pending. Details are in `bot/docs/WORKLOG.md`.
+
+**Night:** voice works live on a phone. A Hindi note was transcribed correctly, and the reply came back as a voice
+bubble plus the text, about 10 s end to end. The spike was skipped.
+
+**Next steps:** try one long (40–60 s) voice note, then M4 (photos and documents).
+
+---
+
 ## 2026-11-27 — Sales Report column reorder
 **Did:** reordered columns per DECISIONS 2026-11-27 in `lib/reportColumns.ts` (`orderReportColumns`) and
 `internal/reports/order_report.go` (col constants, headers, widths); updated `order_report_test.go`. `go test`, `tsc` clean.

@@ -1,0 +1,16 @@
+# Local (and later production) runtime. Same file on a laptop or a VPS; the M8 prod
+# override adds Caddy + webhooks. Secrets come from bot/.env (never committed).
+services:
+  bot:
+    build: .
+    image: gopal-bot:dev
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - botdata:/data
+    restart: unless-stopped
+    stop_grace_period: 20s
+
+volumes:
+  botdata:

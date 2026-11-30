@@ -1,0 +1,22 @@
+{
+  "metrics": [
+    {"id": "pass", "label": "pass (all)", "kind": "binary"},
+    {"id": "correct", "label": "correct", "kind": "binary"},
+    {"id": "answers", "label": "answers", "kind": "binary"},
+    {"id": "no_invention", "label": "no invention", "kind": "binary"},
+    {"id": "tone", "label": "tone/language", "kind": "binary"},
+    {"id": "len_ok", "label": "length ok", "kind": "binary"},
+    {"id": "plain", "label": "plain text", "kind": "binary"},
+    {"id": "client_clean", "label": "no jargon", "kind": "binary"},
+    {"id": "notify_ok", "label": "notify right", "kind": "binary"}
+  ],
+  "perf_fields": [
+    {"id": "words", "label": "words"},
+    {"id": "tool_calls", "label": "tool calls"},
+    {"id": "rewrites", "label": "rewrites"}
+  ],
+  "prices": {
+    "claude-sonnet-5-5": {"in": 2, "out": 10},
+    "claude-opus-5-5": {"in": 4, "out": 20}
+  }
+}

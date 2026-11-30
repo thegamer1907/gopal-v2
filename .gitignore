@@ -6,3 +6,12 @@ frontend/dist
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# gopal-bot eval: downloaded docs copy, per-case transcripts, generated reports, harness approval
+.claude/hillclimb/**/.docs/
+.claude/hillclimb/**/traces/
+.claude/hillclimb/**/report.html
+.claude/hillclimb/**/state.json
+.claude/hillclimb/**/trajectory/
+.claude/hillclimb/**/.harness_sha
+.claude/hillclimb/**/results.jsonl.before-regrade-*

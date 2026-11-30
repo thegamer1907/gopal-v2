@@ -1,0 +1,218 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestMigrateIsIdempotentOnExistingFile(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sub", "bot.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Q().UpsertUser(ctx, 1, "admin", "H"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s2, err := Open(ctx, path) // migrations must skip already-applied ids
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if n, _ := s2.Q().Count(ctx, "users"); n != 1 {
+		t.Fatalf("data lost across reopen: users=%d", n)
+	}
+}
+
+func TestUsersUpsertAndUnknown(t *testing.T) {
+	ctx := context.Background()
+	q := open(t).Q()
+	if _, err := q.UpsertUser(ctx, 10, "client", "Papa"); err != nil {
+		t.Fatal(err)
+	}
+	u, err := q.UpsertUser(ctx, 10, "client", "") // empty name keeps the old one
+	if err != nil || u.Name != "Papa" || u.Role != "client" {
+		t.Fatalf("got %+v, %v", u, err)
+	}
+	if _, err := q.UserByTgID(ctx, 99); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unknown user: want ErrNoRows, got %v", err)
+	}
+}
+
+func TestInboxDedupeAndOrder(t *testing.T) {
+	ctx := context.Background()
+	q := open(t).Q()
+	for _, k := range []string{"tg:1", "tg:2", "tg:1"} {
+		if _, err := q.InboxAdd(ctx, "telegram", k, []byte(k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ins, _ := q.InboxAdd(ctx, "telegram", "tg:2", nil)
+	if ins {
+		t.Fatal("duplicate key reported as inserted")
+	}
+	items, err := q.InboxPending(ctx, 10)
+	if err != nil || len(items) != 2 || items[0].DedupeKey != "tg:1" || items[1].DedupeKey != "tg:2" {
+		t.Fatalf("pending = %+v, %v", items, err)
+	}
+	if err := q.InboxDone(ctx, items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	items, _ = q.InboxPending(ctx, 10)
+	if len(items) != 1 {
+		t.Fatalf("want 1 pending after done, got %d", len(items))
+	}
+}
+
+func TestInboxPoisonIsParked(t *testing.T) {
+	ctx := context.Background()
+	q := open(t).Q()
+	q.InboxAdd(ctx, "telegram", "tg:1", []byte("x"))
+	items, _ := q.InboxPending(ctx, 1)
+	for i := 1; i <= 3; i++ {
+		parked, err := q.InboxFailed(ctx, items[0].ID, errors.New("boom"), 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if parked != (i == 3) {
+			t.Fatalf("attempt %d parked=%v", i, parked)
+		}
+	}
+	if left, _ := q.InboxPending(ctx, 1); len(left) != 0 {
+		t.Fatal("poison item still pending")
+	}
+}
+
+func TestOutboxIdempotencyAndScheduling(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	now := time.UnixMilli(1_000_000)
+	s.Now = func() time.Time { return now }
+	q := s.Q()
+
+	if ins, _ := q.OutboxEnqueue(ctx, "k1", "tg.send_message", []byte("{}")); !ins {
+		t.Fatal("first enqueue not inserted")
+	}
+	if ins, _ := q.OutboxEnqueue(ctx, "k1", "tg.send_message", []byte("{}")); ins {
+		t.Fatal("second enqueue with same key inserted")
+	}
+	due, _ := q.OutboxDue(ctx, 10)
+	if len(due) != 1 {
+		t.Fatalf("want 1 due, got %d", len(due))
+	}
+	if err := q.OutboxRetry(ctx, due[0].ID, now.Add(time.Minute), errors.New("503")); err != nil {
+		t.Fatal(err)
+	}
+	if due, _ = q.OutboxDue(ctx, 10); len(due) != 0 {
+		t.Fatal("retry-scheduled item should not be due yet")
+	}
+	now = now.Add(time.Minute)
+	if due, _ = q.OutboxDue(ctx, 10); len(due) != 1 || due[0].Attempts != 1 {
+		t.Fatalf("want due again with attempts=1, got %+v", due)
+	}
+	if err := q.OutboxDone(ctx, due[0].ID, []byte(`{"ok":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	st, att, le, err := q.OutboxStatus(ctx, "k1")
+	if err != nil || st != "done" || att != 2 || le != "" {
+		t.Fatalf("status=%s attempts=%d lastErr=%q err=%v", st, att, le, err)
+	}
+}
+
+func TestTxRollsBack(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	err := s.Tx(ctx, func(q *Q) error {
+		q.InboxAdd(ctx, "telegram", "tg:1", nil)
+		q.OutboxEnqueue(ctx, "k", "x", nil)
+		return errors.New("crash")
+	})
+	if err == nil {
+		t.Fatal("want error")
+	}
+	for _, tbl := range []string{"inbox", "outbox"} {
+		if n, _ := s.Q().Count(ctx, tbl); n != 0 {
+			t.Fatalf("%s has %d rows after rollback", tbl, n)
+		}
+	}
+}
+
+func TestMessagesSummariesUsage(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	q := s.Q()
+	u, _ := q.UpsertUser(ctx, 10, "client", "")
+	var ids []int64
+	for i, dir := range []string{"in", "out", "in"} {
+		id, err := q.AddMessage(ctx, Message{UserID: u.ID, Direction: dir, TgChatID: 10, Kind: "text", Text: string(rune('a' + i))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if got, _ := q.LatestAnswerableInbound(ctx, u.ID); got != ids[2] {
+		t.Fatalf("LatestAnswerableInbound = %d, want %d", got, ids[2])
+	}
+	vid, _ := q.AddMessage(ctx, Message{UserID: u.ID, Direction: "in", TgChatID: 10, Kind: "voice", FileID: "F", VoiceSecs: 12})
+	if got, _ := q.LatestAnswerableInbound(ctx, u.ID); got != ids[2] {
+		t.Fatalf("an untranscribed voice note must not count yet: %d", got)
+	}
+	if err := q.SetTranscript(ctx, vid, "sales report kaise", "hi-IN"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := q.LatestAnswerableInbound(ctx, u.ID); got != vid {
+		t.Fatalf("a transcribed voice note counts: %d", got)
+	}
+	vm, err := q.MessageByID(ctx, vid)
+	if err != nil || vm.Text != "sales report kaise" || vm.Lang != "hi-IN" || vm.FileID != "F" || vm.VoiceSecs != 12 {
+		t.Fatalf("MessageByID = %+v, %v", vm, err)
+	}
+	ms, err := q.MessagesAfter(ctx, u.ID, ids[0])
+	if err != nil || len(ms) != 3 || ms[0].Text != "b" || ms[1].Direction != "in" || ms[2].Kind != "voice" || ms[2].Text != "sales report kaise" {
+		t.Fatalf("MessagesAfter = %+v, %v", ms, err)
+	}
+	if txt, upto, _ := q.LatestSummary(ctx, u.ID); txt != "" || upto != 0 {
+		t.Fatal("no summary expected yet")
+	}
+	q.AddSummary(ctx, u.ID, ids[0], "s1")
+	q.AddSummary(ctx, u.ID, ids[1], "s2")
+	if txt, upto, _ := q.LatestSummary(ctx, u.ID); txt != "s2" || upto != ids[1] {
+		t.Fatalf("LatestSummary = %q %d", txt, upto)
+	}
+	q.AddUsage(ctx, LLMUsage{Route: "respond", Model: "m", UserID: u.ID, InputTokens: 10, OutputTokens: 5, CacheRead: 100, CostUSD: 0.01})
+	q.AddUsage(ctx, LLMUsage{Route: "summarize", Model: "m", InputTokens: 1, OutputTokens: 1, CostUSD: 0.002})
+	calls, tokens, cost, err := q.UsageSince(ctx, time.UnixMilli(0))
+	if err != nil || calls != 2 || tokens != 117 || cost < 0.0119 || cost > 0.0121 {
+		t.Fatalf("UsageSince = %d %d %f %v", calls, tokens, cost, err)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	ctx := context.Background()
+	q := open(t).Q()
+	if _, ok, err := q.Setting(ctx, "x"); ok || err != nil {
+		t.Fatalf("unset: ok=%v err=%v", ok, err)
+	}
+	q.SetSetting(ctx, "x", "1")
+	q.SetSetting(ctx, "x", "2")
+	if v, ok, _ := q.Setting(ctx, "x"); !ok || v != "2" {
+		t.Fatalf("got %q %v", v, ok)
+	}
+}

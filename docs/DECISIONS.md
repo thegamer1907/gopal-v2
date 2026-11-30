@@ -1273,3 +1273,26 @@ have to re-litigate.
 - **Decision:** Sales Report (screen + Excel) columns are now: Delivery #, Date, Customer, City, Qty, Item, Pack Size,
   Rate, Final Amount, Company, GST %, HSN, Delivered?. Totals still sum Qty and Final Amount (label under Item).
 - **Why:** user-requested layout (matches how they read/reconcile deliveries). Display-only; no data/schema change.
+
+### 2026-11-29 — gopal-bot lives in this repo under `bot/` (separate Go module)
+- **Decision:** The Telegram assistant ("gopal-bot") that turns the client's requests into GitHub issues → Claude
+  Code PRs → releases lives in this repo at `bot/` as its **own Go module**
+  (`github.com/thegamer1907/gopal-v2/bot`). Design, plan and bot-specific decisions: `bot/docs/DESIGN.md` and
+  `bot/docs/PLAN.md`. Bot choices: Go; one active request plus a FIFO queue; Claude Opus 5.5 for every LLM call;
+  dockerized from day one, host chosen later.
+- **Why:** the bot's GitHub contract (labels, comment markers, `claude.yml`) can change in the same PR as the bot code
+  that relies on it. A separate module keeps the bot's dependencies out of the Wails app's `go.mod`, and
+  `wails build` / root `go build ./...` ignore it.
+- **Guardrails:** the bot never auto-ships a PR that touches `bot/` or `.github/` (Claude must not be able to edit the
+  bot's own rules). Bot releases use `bot-v*` tags, which don't match `build-windows.yml`'s `v*` trigger.
+- **Trade-off accepted:** the bot's code and design docs are public (this repo is public). There are no secrets in the
+  code; they all come from env.
+- **Alternatives:** a separate private `gopal-bot` repo (the original brief). Rejected for the contract-drift reason above.
+
+### 2026-11-29 — gopal-bot uses Claude Sonnet 5.5 with a 1-hour prompt cache
+- **Decision:** the bot's agent runs on `claude-sonnet-5-5` (was Opus 5.5) and caches its fixed prompt block
+  (instructions + FEATURES.md + UI.md, about 20k tokens) for 1 hour instead of 5 minutes.
+- **Why:** API usage is billed separately from the Claude subscription. The client's messages are spread out, so a
+  5-minute cache would mostly miss. Sonnet is half Opus's price.
+- **Revisit if:** Hindi or answer quality is poor. `ANTHROPIC_MODEL=claude-opus-5-5` switches back with no code change.
+  Details: `bot/docs/DESIGN.md` D3.

@@ -1,0 +1,146 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+// migration is one ordered, forward-only schema change, applied at most once
+// (tracked in schema_migrations). Same policy as gopal-v2's internal/db: append
+// additive changes here; a breaking change (rename/retype/drop) needs a real
+// hand-written migration that transforms existing rows. Keep bot/docs/DESIGN.md §6
+// in sync. Timestamps are Unix milliseconds (INTEGER).
+type migration struct {
+	id  int
+	sql string
+}
+
+var migrations = []migration{
+	// Allowlisted Telegram users. Exactly two rows in practice: client + admin.
+	{1, `CREATE TABLE users (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		tg_user_id INTEGER NOT NULL UNIQUE,
+		role       TEXT NOT NULL CHECK (role IN ('client','admin')),
+		name       TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL
+	);`},
+	// Every external input lands here first; dedupe_key makes redelivery a no-op
+	// (tg:<update_id>, gh:<delivery id>, timer:…). processed_at NULL = still to do.
+	{2, `CREATE TABLE inbox (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		source       TEXT NOT NULL CHECK (source IN ('telegram','github','timer','admin')),
+		dedupe_key   TEXT NOT NULL UNIQUE,
+		payload      BLOB NOT NULL,
+		received_at  INTEGER NOT NULL,
+		processed_at INTEGER,
+		attempts     INTEGER NOT NULL DEFAULT 0,
+		error        TEXT
+	);
+	CREATE INDEX inbox_pending ON inbox(processed_at, id);`},
+	// Every side effect goes through here with an idempotency key, executed with
+	// retry + backoff. status: pending → done | dead.
+	{3, `CREATE TABLE outbox (
+		id              INTEGER PRIMARY KEY AUTOINCREMENT,
+		idempotency_key TEXT NOT NULL UNIQUE,
+		kind            TEXT NOT NULL,
+		payload         BLOB NOT NULL,
+		status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done','dead')),
+		attempts        INTEGER NOT NULL DEFAULT 0,
+		next_attempt_at INTEGER NOT NULL,
+		last_error      TEXT,
+		result          BLOB,
+		created_at      INTEGER NOT NULL,
+		done_at         INTEGER
+	);
+	CREATE INDEX outbox_due ON outbox(status, next_attempt_at);`},
+	// Conversation log (both directions). Voice/media/request columns arrive in later
+	// milestones as additive ALTERs.
+	{4, `CREATE TABLE messages (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id       INTEGER NOT NULL REFERENCES users(id),
+		direction     TEXT NOT NULL CHECK (direction IN ('in','out')),
+		tg_chat_id    INTEGER NOT NULL,
+		tg_message_id INTEGER,
+		kind          TEXT NOT NULL CHECK (kind IN ('text','voice','photo','document','buttons','system','other')),
+		text          TEXT NOT NULL DEFAULT '',
+		created_at    INTEGER NOT NULL
+	);
+	CREATE INDEX messages_user ON messages(user_id, id);`},
+	// Audit log: who did what, and state transitions once requests exist.
+	{5, `CREATE TABLE events (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		request_id INTEGER,
+		actor      TEXT NOT NULL,
+		kind       TEXT NOT NULL,
+		from_state TEXT,
+		to_state   TEXT,
+		detail     TEXT NOT NULL DEFAULT '{}',
+		at         INTEGER NOT NULL
+	);`},
+	{6, `CREATE TABLE settings (
+		key   TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	);`},
+	// M2: one row per Claude API call, for cost tracking and the future daily cap.
+	{7, `CREATE TABLE llm_usage (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		at            INTEGER NOT NULL,
+		route         TEXT NOT NULL,
+		model         TEXT NOT NULL,
+		user_id       INTEGER,
+		message_id    TEXT NOT NULL DEFAULT '',
+		input_tokens  INTEGER NOT NULL,
+		output_tokens INTEGER NOT NULL,
+		cache_read    INTEGER NOT NULL,
+		cache_write   INTEGER NOT NULL,
+		cost_usd_est  REAL NOT NULL
+	);
+	CREATE INDEX llm_usage_at ON llm_usage(at);`},
+	// M2: rolling conversation summary per user; messages with id <= upto_message_id
+	// are represented by the summary instead of being sent verbatim.
+	{8, `CREATE TABLE summaries (
+		id              INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id         INTEGER NOT NULL REFERENCES users(id),
+		upto_message_id INTEGER NOT NULL,
+		text            TEXT NOT NULL,
+		created_at      INTEGER NOT NULL
+	);
+	CREATE INDEX summaries_user ON summaries(user_id, id);`},
+	// M3: voice notes. text holds the transcript once speech-to-text has run.
+	{9, `ALTER TABLE messages ADD COLUMN tg_file_id TEXT NOT NULL DEFAULT '';
+	ALTER TABLE messages ADD COLUMN voice_seconds INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE messages ADD COLUMN lang TEXT NOT NULL DEFAULT '';`},
+}
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		id INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+	for _, m := range migrations {
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE id = ?`, m.id).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: %w", m.id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(id, applied_at) VALUES (?, strftime('%s','now')*1000)`, m.id); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("record migration %d: %w", m.id, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit migration %d: %w", m.id, err)
+		}
+	}
+	return nil
+}

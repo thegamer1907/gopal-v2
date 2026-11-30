@@ -1,0 +1,154 @@
+// Command gopal-bot runs the Telegram assistant: long-polling, allowlist, and (M2)
+// Claude answering questions about gopal-v2 from its docs.
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+
+	"github.com/thegamer1907/gopal-v2/bot/internal/agent"
+	"github.com/thegamer1907/gopal-v2/bot/internal/appdocs"
+	"github.com/thegamer1907/gopal-v2/bot/internal/config"
+	"github.com/thegamer1907/gopal-v2/bot/internal/runner"
+	"github.com/thegamer1907/gopal-v2/bot/internal/speech"
+	"github.com/thegamer1907/gopal-v2/bot/internal/speech/audio"
+	"github.com/thegamer1907/gopal-v2/bot/internal/speech/sarvam"
+	"github.com/thegamer1907/gopal-v2/bot/internal/store"
+	"github.com/thegamer1907/gopal-v2/bot/internal/telegram"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "gopal-bot:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.FromOS()
+	if err != nil {
+		return fmt.Errorf("config:\n%w", err)
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	slog.SetDefault(log)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dbPath := filepath.Join(cfg.DataDir, "bot.db")
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		return fmt.Errorf("open store %s: %w", dbPath, err)
+	}
+	defer st.Close()
+
+	tg := telegram.NewClient(cfg.TelegramAPIBase, cfg.TelegramToken)
+	// Long-polling and webhooks are mutually exclusive; make sure no webhook is set.
+	initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	err = tg.DeleteWebhook(initCtx)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("telegram deleteWebhook: %w", err)
+	}
+
+	docs := startAppDocs(ctx, log, cfg)
+
+	ag := &agent.Agent{
+		LLM:           agent.SDKClient{C: anthropic.NewClient(option.WithAPIKey(cfg.AnthropicKey))},
+		Docs:          docs.Load,
+		Model:         cfg.Model,
+		MaxIterations: cfg.MaxIterations,
+		Log:           log,
+	}
+
+	log.Info("gopal-bot starting", "mode", "long-polling", "db", dbPath, "model", cfg.Model,
+		"client_id", cfg.ClientID, "admin_id", cfg.AdminID)
+	r := &runner.Runner{
+		Store:           st,
+		Roles:           runner.Roles{cfg.ClientID: "client", cfg.AdminID: "admin"},
+		Updater:         tg,
+		Sender:          tg,
+		Agent:           ag,
+		Voice:           voiceService(log, cfg),
+		Log:             log,
+		Retryable:       telegram.Retryable,
+		MaxVoiceSeconds: cfg.VoiceMaxSeconds,
+		VoiceRetryable:  sarvam.Retryable,
+	}
+	r.Run(ctx)
+	log.Info("gopal-bot stopped")
+	return nil
+}
+
+// voiceService wires Sarvam + ffmpeg, or returns nil (voice off) without a key.
+func voiceService(log *slog.Logger, cfg config.Config) *speech.Service {
+	if cfg.SarvamKey == "" {
+		log.Warn("voice disabled: SARVAM_API_KEY not set")
+		return nil
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		log.Warn("voice disabled: ffmpeg not found on PATH")
+		return nil
+	}
+	sc := &sarvam.Client{Key: cfg.SarvamKey, STTMode: cfg.STTMode, Keyterms: speech.AppKeyterms,
+		TTSModel: cfg.TTSModel, Speaker: cfg.TTSSpeaker}
+	log.Info("voice enabled", "stt_mode", cfg.STTMode, "tts_model", cfg.TTSModel, "speaker", cfg.TTSSpeaker)
+	return &speech.Service{STT: sc, TTS: sc, Audio: audio.FFmpeg{}}
+}
+
+// startAppDocs serves the last downloaded copy of gopal-v2 (if any) and refreshes it
+// now and every cfg.AppDocsRefresh. With no copy on disk (first boot) it waits for the
+// first download, so early questions aren't answered without docs; with a copy it
+// refreshes in the background. A failed refresh keeps the previous copy.
+func startAppDocs(ctx context.Context, log *slog.Logger, cfg config.Config) *atomic.Pointer[appdocs.Index] {
+	var p atomic.Pointer[appdocs.Index]
+	dir := filepath.Join(cfg.DataDir, "appdocs")
+	if idx, err := appdocs.Load(filepath.Join(dir, "current")); err == nil {
+		p.Store(idx)
+		log.Info("app docs loaded from disk", "files", idx.FileCount(), "fetched_at", idx.FetchedAt)
+	}
+	client := &http.Client{Timeout: 90 * time.Second}
+	refresh := func() {
+		idx, err := appdocs.Fetch(ctx, client, cfg.AppDocsTarball, dir)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Warn("app docs refresh failed; keeping previous copy", "err", err, "have_copy", p.Load() != nil)
+			}
+			return
+		}
+		p.Store(idx)
+		log.Info("app docs refreshed", "files", idx.FileCount())
+	}
+	firstInBackground := p.Load() != nil
+	if !firstInBackground {
+		refresh() // bounded by the client timeout; the bot starts either way
+	}
+	go func() {
+		if firstInBackground {
+			refresh()
+		}
+		t := time.NewTicker(cfg.AppDocsRefresh)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				refresh()
+			}
+		}
+	}()
+	return &p
+}
