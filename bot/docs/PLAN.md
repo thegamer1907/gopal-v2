@@ -68,10 +68,20 @@ created with a non-`GITHUB_TOKEN` token (DESIGN §8.2). I'll list exact diffs; y
 **Tests:** full transition table for these states incl. stale token / wrong version / double tap /
 non-allowlisted tapper; issue creation idempotent across a crash (body marker look-up); golden issue body.
 
-## M6 — Build → demo → changes → ship → release
+## M6 — Build → demo → changes → ship → release 🔨 in progress
+**Order (agreed 2026-11-30):**
+1. ✅ Seed data: `internal/seed`, `internal/dbtest`, `cmd/seed` in gopal-v2. Also `claude.yml` now writes the client
+   summary in Roman Hindi + Devanagari (no API call to rewrite it).
+2. `ci.yml`: `checks` (vet/test/Vitest/build), `upgrade-check` (SQL dumps of the seed from each release → migrate
+   → rows intact), `e2e-demo` (xvfb + `wails dev` on a seeded DB via a temp config dir → Playwright screenshots;
+   wait for the backend before loading pages).
+3. Bot: webhooks + reconciler, the demo predicate, screenshots + 🚀/✏️, `@claude` changes, ship (merge on 🚀, tag,
+   release). Plus a new transition for a PR merged by hand on GitHub, which retires `/done`. Also set
+   `restrict_untrusted_prs: false` for our own App's PRs (DESIGN §8.2).
+
 **Build:** `/gh` webhook receiver (HMAC, delivery dedupe); reconciler poll; T6–T18, T20–T21; demo
 predicate (§8.5); artifact download/unzip; media groups + MP4 (re-encode if >50 MB); "For the client"
-extraction (markers) → the same model (effort `low`) rewrites it to Roman + Devanagari → voice; `request_changes` → `@claude`;
+extraction (markers; already Roman Hindi + Devanagari, written by Claude in claude.yml, so no model call) → voice; `request_changes` → `@claude`;
 CI-fix auto-comment ×2; ship guards; merge with SHA; next-patch tag; `release.published` → link.
 Dev loop via `gh webhook forward` to localhost.
 **Demo:** end-to-end on a throwaway request: demo arrives on the phone, Dad asks a change by voice, new

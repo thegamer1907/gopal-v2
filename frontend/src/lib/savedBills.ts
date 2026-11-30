@@ -3,13 +3,17 @@ import {parseDate} from '@/lib/date';
 // View/Edit Bills list: column order and search/date filtering, kept here so they're testable.
 
 // Left-to-right order of the list table (DECISIONS 2026-11-30): Bill number first.
+// SavedBills.tsx renders its headers and cells from this list, so the test on it pins
+// what's actually on screen. `key` is also the sort key.
 export const billListColumns = [
-    {key: 'billNumber', label: 'Bill number'},
-    {key: 'date', label: 'Date'},
-    {key: 'company', label: 'Company'},
-    {key: 'qty', label: 'Qty'},
-    {key: 'amount', label: 'Amount'},
+    {key: 'billNumber', label: 'Bill number', align: 'left'},
+    {key: 'date', label: 'Date', align: 'left'},
+    {key: 'company', label: 'Company', align: 'left'},
+    {key: 'qty', label: 'Qty', align: 'right'},
+    {key: 'amount', label: 'Amount', align: 'right'},
 ] as const;
+
+export type BillListColumnKey = (typeof billListColumns)[number]['key'];
 
 export interface FilterableBill {
     companyName: string;

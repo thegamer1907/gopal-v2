@@ -46,10 +46,18 @@ Then skim `docs/DECISIONS.md` and `docs/DATA_MODEL.md` as the task requires.
     change is in a component, move the logic (calcs, filtering, formatting, validation) into
     `src/lib` so it can be tested. There's no component-test setup; don't add a new test
     framework without recording it in `docs/DECISIONS.md`.
+  - A test must exercise code the app actually runs. A constant or helper that only the test
+    reads proves nothing: if a list defines column order, the page must render from it. A
+    check that's skipped when a lookup fails (`if err == nil { … }`) proves nothing either.
+  - Tests never open the app's real database path. Use `internal/dbtest`: `dbtest.New(t)` for an
+    empty, migrated temp database, or `dbtest.Seeded(t)` for one filled with the fake business
+    from `internal/seed`, dated relative to `dbtest.Today`, with row IDs by name in the returned
+    data. When a feature needs new kinds of rows, extend `internal/seed`. Its data must stay
+    obviously fake, because the repo is public.
   - Don't weaken or delete an existing test to make a change pass. If a test's expectation
     really changed, say so in the PR or reply.
 
-  Run `cd frontend && npm test` and `go test ./internal/...` before reporting done. These
+  Run `cd frontend && npm test` and `go test ./internal/... ./cmd/...` before reporting done. These
   don't replace the running-app check above.
 - **The dev database is test data — leave test rows in it.** When testing in the running
   app you may add/edit companies, items, bills, orders etc. in the dev DB and do **not** need
@@ -156,6 +164,9 @@ The Go/frontend boundary is the core concept here:
 - `app.go` — Add new Go methods here to expose them to the frontend
 - `main.go` — Wails app initialization and window configuration
 - `internal/db/` — SQLite open/path-resolution/migrations
+- `internal/seed/` — the fake demo business (companies, items, bills, orders) written through `internal/db`
+- `internal/dbtest/` — test databases: `dbtest.New(t)` (empty) / `dbtest.Seeded(t)` (seeded)
+- `cmd/seed/` — `go run ./cmd/seed -out demo.db [-today YYYY-MM-DD]` writes a seeded demo database (CI demo, local demos)
 - `wails.json` — Project config (name, build scripts, author)
 - `frontend/src/App.tsx` — Main React component
 - `docs/` — Durable cross-session project context (source of truth)

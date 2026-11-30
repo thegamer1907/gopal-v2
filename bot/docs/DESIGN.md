@@ -424,7 +424,7 @@ read), and the bot logs "GitHub issues enabled".
 - **Bot access:** `allowed_bots: ${{ vars.GOPAL_BOT_LOGIN }}`.
 - **Tools:** an `--allowedTools` list (go/npm test and build, `gh pr create/view/edit`, read-only git).
 - **CI rules** via `--append-system-prompt`: implement the spec only; open a PR with `Closes #n`; never push main or merge;
-  run `npm test && npm run build` and `go vet/test ./internal/...` (no app or browser in CI); additive migrations only;
+  run `npm test && npm run build` and `go vet/test ./internal/... ./cmd/...` (no app or browser in CI); additive migrations only;
   never touch `bot/` or `.github/`; ask on the issue instead of guessing; end the PR body with marked
   *For the client* / *For Harshit* sections.
 Linted with actionlint. It is not yet run on GitHub; that needs the App and secrets, and the file on `main`.
@@ -473,6 +473,13 @@ Title: `[bot] <title>`. Labels: `from-client`, then `ready-for-claude` (added in
 the job looks for an issue labelled `from-client` whose body contains `<!-- gopal-bot:request=12 `.
 
 ### 8.5 Demo detection
+**Demo data (built 2026-11-30, gopal-v2):** CI runs the app on a database from `go run ./cmd/seed -out …`. It
+points the app at it with a temp config folder (`XDG_CONFIG_HOME` on Linux), and the default path holds the seeded
+file, so the app's real database logic is unchanged. A page loaded before the Go backend finished starting stayed
+on "Loading…", so the screenshot script must wait for the backend (e.g. retry until a bound call answers) before
+loading each screen. The *For the client* section arrives in Roman Hindi + Devanagari, written by Claude in
+claude.yml, so the bot sends it as is and voices the Devanagari, with no model call.
+
 `demo ready(sha)` = a `workflow_run` (ci.yml, `head_sha == sha`, conclusion `success`, all of
 `checks`/`upgrade-check`/`e2e-demo` succeeded) **and** the PR has the `<!-- demo-comment -->` comment
 **and** a Claude final comment (with client markers) created after the commit time of `sha`. Events

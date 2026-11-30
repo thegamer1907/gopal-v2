@@ -46,7 +46,12 @@ Details are in `bot/docs/WORKLOG.md`. Uncommitted.
 secrets/variables are set up. New rule (DECISIONS 2026-11-30): every code change adds regression tests. It's in
 `CLAUDE.md` and `claude.yml` (uncommitted).
 
-**Next steps:** the first real end-to-end run (a small request → ✅ → issue → Claude Code PR), then M6.
+**Later still:** the first real request worked end to end (issue #1 → PR #2, Bill number column first, merged).
+M6 step 1 done (uncommitted): `internal/seed` + `internal/dbtest` + `cmd/seed`; PR #2's hollow column test
+fixed; test rule tightened; `claude.yml` writes the client summary in Roman Hindi + Devanagari. See DECISIONS
+2026-11-30. Verified in the running app against a seeded demo DB (fake HOME) and against the dev DB.
+
+**Next steps:** M6 step 2, `ci.yml` (checks → upgrade-check → e2e-demo); then the bot side (webhooks, demo, ship).
 
 ---
 

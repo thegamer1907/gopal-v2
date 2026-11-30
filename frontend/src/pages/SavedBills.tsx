@@ -31,11 +31,12 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import {SortableHeader} from '@/components/SortableHeader';
+import {cn} from '@/lib/utils';
 import {DateRangeFilter} from '@/components/DateRangeFilter';
 import {useTableSort} from '@/hooks/useTableSort';
 import {parseDate, displayDate} from '@/lib/date';
 import {fmt, fmtQty, calcLine, LineCalc} from '@/lib/purchaseBill';
-import {filterBills} from '@/lib/savedBills';
+import {billListColumns, filterBills, type BillListColumnKey} from '@/lib/savedBills';
 
 // View/Edit Bills — a list of every saved bill that opens a read-only detail, from
 // which the bill can be edited (full overwrite) or deleted. The calculated columns
@@ -69,6 +70,18 @@ const billSortAccessors = {
     qty: totalQtyOf,
     amount: billValueOf,
 };
+
+// How each list column renders a bill; the order comes from billListColumns.
+const billCells: Record<BillListColumnKey, {className: string; render: (b: db.PurchaseBill) => string}> = {
+    billNumber: {className: 'font-medium', render: (b) => b.billNumber},
+    date: {className: 'tabular-nums text-muted-foreground', render: (b) => displayDate(b.date)},
+    company: {className: '', render: (b) => b.companyName},
+    qty: {className: 'text-right tabular-nums text-muted-foreground', render: (b) => fmtQty(totalQtyOf(b))},
+    amount: {className: 'text-right tabular-nums font-medium', render: (b) => fmt(billValueOf(b))},
+};
+
+// Outer padding of the table's first and last columns.
+const edgePad = (i: number) => (i === 0 ? 'pl-4' : i === billListColumns.length - 1 ? 'pr-4' : '');
 
 export function SavedBills() {
     const navigate = useNavigate();
@@ -175,11 +188,10 @@ export function SavedBills() {
                                 <Table>
                                     <TableHeader>
                                         <TableRow>
-                                            <SortableHeader label="Bill number" sortKey="billNumber" activeKey={sortKey} dir={sortDir} onSort={toggle} className="pl-4"/>
-                                            <SortableHeader label="Date" sortKey="date" activeKey={sortKey} dir={sortDir} onSort={toggle}/>
-                                            <SortableHeader label="Company" sortKey="company" activeKey={sortKey} dir={sortDir} onSort={toggle}/>
-                                            <SortableHeader label="Qty" sortKey="qty" activeKey={sortKey} dir={sortDir} onSort={toggle} align="right"/>
-                                            <SortableHeader label="Amount" sortKey="amount" activeKey={sortKey} dir={sortDir} onSort={toggle} align="right" className="pr-4"/>
+                                            {billListColumns.map((c, i) => (
+                                                <SortableHeader key={c.key} label={c.label} sortKey={c.key} activeKey={sortKey} dir={sortDir}
+                                                                onSort={toggle} align={c.align} className={edgePad(i)}/>
+                                            ))}
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
@@ -189,11 +201,11 @@ export function SavedBills() {
                                                 onClick={() => setSelectedId(bill.id)}
                                                 className="cursor-pointer"
                                             >
-                                                <TableCell className="pl-4 font-medium">{bill.billNumber}</TableCell>
-                                                <TableCell className="tabular-nums text-muted-foreground">{displayDate(bill.date)}</TableCell>
-                                                <TableCell>{bill.companyName}</TableCell>
-                                                <TableCell className="text-right tabular-nums text-muted-foreground">{fmtQty(totalQtyOf(bill))}</TableCell>
-                                                <TableCell className="pr-4 text-right tabular-nums font-medium">{fmt(billValueOf(bill))}</TableCell>
+                                                {billListColumns.map((c, i) => (
+                                                    <TableCell key={c.key} className={cn(edgePad(i), billCells[c.key].className)}>
+                                                        {billCells[c.key].render(bill)}
+                                                    </TableCell>
+                                                ))}
                                             </TableRow>
                                         ))}
                                     </TableBody>

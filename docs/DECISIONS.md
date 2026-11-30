@@ -1324,3 +1324,27 @@ have to re-litigate.
 
 ### 2026-11-30 — View/Edit Bills list: Bill number first
 - **Decision:** list columns are now **Bill number · Date · Company · Qty · Amount** (client request #1). Only the list changed; detail view and other screens untouched. Sorting, search, date filter and default sort (Date, newest first) unchanged. Column order and filter logic live in `lib/savedBills.ts` (tested).
+
+### 2026-11-30 — A generated fake dataset for tests and the CI demo (`internal/seed`, `internal/dbtest`, `cmd/seed`)
+- **Decision:** `internal/seed.Populate(conn, today)` writes a small fixed fake business through the app's own
+  `internal/db` functions, dated relative to `today`. It refuses a database that already has companies.
+  - `internal/dbtest` gives tests a temp database, empty or seeded as of a fixed `dbtest.Today`.
+  - `cmd/seed` writes the same data to a file, for M6's CI demo screenshots and local demos.
+  - Delivered orders are re-dated with `UpdateDeliveredSalesOrder` after `MarkSalesOrderDelivered` stamps today
+    (DECISIONS 2026-10-12), the same way a user would correct them.
+- **Why:** tests had to hand-build rows, which led to thin regression tests. CI needs realistic data to screenshot.
+  M6's upgrade check needs old-version databases to migrate.
+- **Rules:**
+  - never commit the dev or client database, or a hand-made `.db` (public repo; binary; goes stale)
+  - seed data stays obviously fake (`00TEST…` GSTINs, `900000000x` phones), and a test enforces it
+  - sale rates are per piece, above cost, also enforced by a test
+- **CI demo plan (M6):** run the app with a temporary config/home folder whose default database is the seeded file.
+  No change to how the app chooses its database, and no code path that could touch real data. Checked on macOS
+  with a fake `HOME`. On Linux the variable is `XDG_CONFIG_HOME`. The demo script must wait for the backend
+  before loading the page: a page loaded while the backend was still starting stayed on "Loading…".
+- **Also:** PR #2's column-order test was hollow, because nothing in the app read `billListColumns`. The page now
+  renders its headers and cells from that list, which was checked by temporarily reordering it, which fails the
+  test. Four date-filter edge cases were added. `CLAUDE.md`'s test rule now says a test must exercise code the app
+  runs, and that tests use `internal/dbtest`.
+- **Client summary language:** `claude.yml` now asks Claude to write the PR's *For the client* section in Roman
+  Hindi with a Devanagari copy, so gopal-bot can send it as is, without an API call to rewrite it.
