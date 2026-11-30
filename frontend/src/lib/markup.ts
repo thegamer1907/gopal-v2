@@ -28,6 +28,28 @@ export function markupToInput(value: number | null | undefined): string {
     return value == null ? '' : String(value);
 }
 
+// isBelowFinalRate: should an Add Order line get the red "selling below cost" border? True only
+// when the line has a Rate and a Final Rate (with markup) and the Rate is lower. Compared at the
+// 2 decimals the screen shows, so a Rate that looks equal to Final Rate never turns red.
+export function isBelowFinalRate(rate: string, finalRate: number | null | undefined): boolean {
+    if (finalRate == null || !Number.isFinite(finalRate)) return false;
+    if (rate.trim() === '') return false;
+    const r = parseFloat(rate);
+    if (!Number.isFinite(r)) return false;
+    return Math.round(r * 100) < Math.round(finalRate * 100);
+}
+
+// lineFinalRate: the Final Rate shown on an Add Order line (latest purchase final rate plus the
+// item's effective markup), or null when no item is chosen or it was never purchased.
+export function lineFinalRate(
+    item: {id: number; markupPercent?: number | null; companyMarkupPercent?: number | null} | null,
+    finalRates: Map<number, number>,
+): number | null {
+    const base = item ? finalRates.get(item.id) : undefined;
+    if (!item || base === undefined) return null;
+    return applyMarkup(base, effectiveMarkup(item));
+}
+
 // finalRateByItem: itemId → final rate of the item's latest purchase bill line (items with
 // no bill are absent).
 export function finalRateByItem(bills: db.PurchaseBill[]): Map<number, number> {

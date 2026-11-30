@@ -6,6 +6,12 @@ reads the top entry first.
 
 ---
 
+## 2026-11-30 — Add Order: red border when Rate < Final Rate (issue #4)
+**Did:** `isBelowFinalRate`/`lineFinalRate` in `lib/markup.ts` (+ tests); `AddOrder.tsx` outlines the row red. Docs: FEATURES, DECISIONS, UI. DATA_MODEL unchanged (no schema change). Not run in the live app.
+**Next steps:** Harshit checks the border by hand.
+
+---
+
 ## 2026-11-30 — View/Edit Bills: Bill number first (issue #1)
 **Did:** swapped Company and Bill number in the View/Edit Bills list (`SavedBills.tsx`); moved filter logic to `lib/savedBills.ts` with `savedBills.test.ts`. Docs: FEATURES, UI, DECISIONS. Not run in the live app (CI).
 **Next steps:** Harshit checks the list by hand.

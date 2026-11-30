@@ -1397,6 +1397,10 @@ have to re-litigate.
     triggers only if it starts with `@claude` (gopal-bot's change requests); people's comments trigger with
     `@claude` anywhere.
 
+### 2026-11-30 — Add Order: red row border when Rate is below Final Rate (issue #4)
+- **Decision:** a line gets a red outline round the whole row when its Rate is lower than its Final Rate (latest purchase final rate + markup). No border for empty Rate, no Final Rate (never purchased), or Rate equal/above. Warning only; save is not blocked; exports/reports unchanged. Logic: isBelowFinalRate / lineFinalRate in lib/markup.ts.
+- **Why:** the client wants to notice selling below cost. Compared at the 2 decimals shown, so a Rate that looks equal to Final Rate never turns red.
+
 ### 2026-11-30 — gopal-bot merges, tags and releases on the client's 🚀
 - **Decision:** when the client approves a demo (🚀), gopal-bot squash-merges the PR, tags the next patch version
   (`vX.Y.Z` + 1), which runs build-windows.yml, and sends him the release once it's published.

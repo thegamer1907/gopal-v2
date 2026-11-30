@@ -1,6 +1,40 @@
 import {describe, expect, it} from 'vitest';
 import {db} from '../../wailsjs/go/models';
-import {applyMarkup, effectiveMarkup, finalRateByItem, markupFromInput, markupToInput} from './markup';
+import {
+    applyMarkup, effectiveMarkup, finalRateByItem, isBelowFinalRate, lineFinalRate, markupFromInput, markupToInput,
+} from './markup';
+
+describe('isBelowFinalRate', () => {
+    it('rate lower than final rate → true', () => expect(isBelowFinalRate('19.5', 20)).toBe(true));
+    it('equal or higher → false', () => {
+        expect(isBelowFinalRate('20', 20)).toBe(false);
+        expect(isBelowFinalRate('25', 20)).toBe(false);
+    });
+    it('no final rate → false', () => {
+        expect(isBelowFinalRate('5', null)).toBe(false);
+        expect(isBelowFinalRate('5', undefined)).toBe(false);
+    });
+    it('empty or invalid rate → false', () => {
+        expect(isBelowFinalRate('', 20)).toBe(false);
+        expect(isBelowFinalRate('  ', 20)).toBe(false);
+        expect(isBelowFinalRate('abc', 20)).toBe(false);
+    });
+    it('rate 0 is below a positive final rate', () => expect(isBelowFinalRate('0', 20)).toBe(true));
+    it('compares at the 2 decimals shown', () => {
+        expect(isBelowFinalRate('20.4', 20.4000001)).toBe(false);
+        expect(isBelowFinalRate('20.39', 20.4)).toBe(true);
+    });
+});
+
+describe('lineFinalRate', () => {
+    const rates = new Map([[1, 20]]);
+    it('applies the effective markup', () =>
+        expect(lineFinalRate({id: 1, markupPercent: null, companyMarkupPercent: 2}, rates)).toBeCloseTo(20.4));
+    it('null with no item or no purchase', () => {
+        expect(lineFinalRate(null, rates)).toBeNull();
+        expect(lineFinalRate({id: 2}, rates)).toBeNull();
+    });
+});
 
 describe('effectiveMarkup', () => {
     it('item overrides company', () => expect(effectiveMarkup({markupPercent: 2.5, companyMarkupPercent: 3})).toBe(2.5));
