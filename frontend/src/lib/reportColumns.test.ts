@@ -24,7 +24,7 @@ describe('report view columns mirror the Excel headers', () => {
     });
     it('Sales Report', () => {
         expect(headers(orderReportColumns)).toEqual([
-            'Date', 'Customer', 'City', 'Company', 'Item', 'Pack Size', 'GST %', 'HSN', 'Qty', 'Rate', 'Final Amount', 'Delivered?', 'Delivery #',
+            'Delivery #', 'Date', 'Customer', 'City', 'Qty', 'Item', 'Pack Size', 'Rate', 'Final Amount', 'Company', 'GST %', 'HSN', 'Delivered?',
         ]);
     });
 });

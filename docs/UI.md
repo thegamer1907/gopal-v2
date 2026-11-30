@@ -192,7 +192,7 @@ The client's standing feedback is that the UI **uses too much space**, so a dens
 ### View/Edit Bills (`/purchase-bills`) — top-nav "View/Edit Bills"
 - **List → detail**, single page (`src/pages/SavedBills.tsx`). Loads all bills via
   `ListPurchaseBills` on mount (`refresh()` is reused after a delete).
-- **List:** a card with a table of bills — columns **Company · Date · Bill number · Qty · Amount**,
+- **List:** a card with a table of bills — columns **Bill number · Date · Company · Qty · Amount**,
   where **Qty** = Σ(taxQty + dQty) over the bill's lines (`fmtQty`) and **Amount** = total Bill
   Value (`fmt`). **Default sort: Date, newest first**; every column header is a `SortableHeader`.
   Above the table: a **search box** (filters by company **or** bill number) and a **`DateRangeFilter`**
