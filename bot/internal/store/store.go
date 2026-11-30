@@ -476,7 +476,7 @@ func (q *Q) SetSetting(ctx context.Context, key, value string) error {
 // Count is a small helper for tests and diagnostics; table must be a fixed literal.
 func (q *Q) Count(ctx context.Context, table string) (int, error) {
 	switch table {
-	case "users", "inbox", "outbox", "messages", "events", "settings", "llm_usage", "summaries", "media", "requests", "spec_versions", "confirmations":
+	case "users", "inbox", "outbox", "messages", "events", "settings", "llm_usage", "summaries", "media", "requests", "spec_versions", "confirmations", "demos":
 	default:
 		return 0, fmt.Errorf("unknown table %q", table)
 	}

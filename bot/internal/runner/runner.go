@@ -46,6 +46,7 @@ type Sender interface {
 	SendButtons(ctx context.Context, chatID int64, text string, rows [][]telegram.Button) (int64, error)
 	AnswerCallback(ctx context.Context, callbackID, text string) error
 	ClearButtons(ctx context.Context, chatID, messageID int64) error
+	SendPhotos(ctx context.Context, chatID int64, photos []telegram.Photo) (int64, error)
 }
 
 // Preparer turns a downloaded photo/document into what the agent reads (media.Preparer).
@@ -88,8 +89,11 @@ type Runner struct {
 	// Change requests (M5). Lifecycle is the state machine; GitHub creates issues (nil:
 	// not configured, the spec is sent to the admin instead).
 	Lifecycle       lifecycle.Engine
-	GitHub          IssueClient
+	GitHub          GitHubAPI
 	GitHubRetryable func(error) bool // default github.Retryable
+	// ReconcileEvery is the backup GitHub check for the request being built (default
+	// 2 min); webhooks (Nudge) make it look sooner.
+	ReconcileEvery time.Duration
 
 	PollTimeout  time.Duration // long-poll timeout (default 30s)
 	MaxAttempts  int           // outbox attempts before dead (default 8)
@@ -110,6 +114,7 @@ type Runner struct {
 
 	wakeWorker chan struct{}
 	wakeOutbox chan struct{}
+	nudge      chan struct{}
 }
 
 func (r *Runner) defaults() {
@@ -167,9 +172,13 @@ func (r *Runner) defaults() {
 	if r.Log == nil {
 		r.Log = slog.Default()
 	}
+	if r.ReconcileEvery == 0 {
+		r.ReconcileEvery = 2 * time.Minute
+	}
 	if r.wakeWorker == nil {
 		r.wakeWorker = make(chan struct{}, 1)
 		r.wakeOutbox = make(chan struct{}, 1)
+		r.nudge = make(chan struct{}, 1)
 	}
 }
 
@@ -193,11 +202,12 @@ func JitteredBackoff(attempt int) time.Duration {
 // It drains anything left from a previous run first.
 func (r *Runner) Run(ctx context.Context) {
 	r.defaults()
-	done := make(chan struct{}, 3)
+	done := make(chan struct{}, 4)
 	go func() { r.pollLoop(ctx); done <- struct{}{} }()
 	go func() { r.loop(ctx, r.wakeWorker, r.ProcessInbox); done <- struct{}{} }()
 	go func() { r.loop(ctx, r.wakeOutbox, r.RunOutbox); done <- struct{}{} }()
-	for range 3 {
+	go func() { r.reconcileLoop(ctx); done <- struct{}{} }()
+	for range 4 {
 		<-done
 	}
 }

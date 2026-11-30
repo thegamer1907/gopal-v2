@@ -9,10 +9,20 @@
 //   PLAN     plan.json from plan.mjs (default: every screen, no steps)
 //   LABEL    "before" (main) or "after" (the PR; default). Shots go to OUT/<LABEL>/.
 //
+// Shots from a demo script (plan source "script", demos/README.md) run the screen's
+// show(page, expect) before the screenshot: on "after" a failure fails the run (the demo
+// wouldn't show the change); on "before" (main, without the change) it's expected and the
+// picture shows where it stopped. The "after" run also runs every other demo script
+// (plan.regression) as UI regression tests, and fails on the plan's problems (e.g. a bot
+// PR without a demo script) after writing the manifest.
+//
 // After the "after" run, OUT/manifest.json pairs the shots:
 //   {source, notes, shots: [{route, title, steps, before: "before/01-….png" | null, after: "after/01-….png"}]}
 // Exits non-zero if the app never becomes ready or throws on a screen of the "after" run.
 import {chromium} from 'playwright';
+import {expect} from '@playwright/test';
+import {pathToFileURL} from 'node:url';
+import {basename} from 'node:path';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -77,6 +87,38 @@ async function runStep(page, step, picked) {
     }
 }
 
+const SHOW_TIMEOUT = 30_000;
+const scriptCache = new Map();
+
+async function screensOf(path) {
+    if (!scriptCache.has(path)) scriptCache.set(path, (await import(pathToFileURL(path).href)).screens || []);
+    return scriptCache.get(path);
+}
+
+// open re-renders a route from scratch: an unmatched route renders nothing, then the real
+// one (hash changes don't reload the page, so the backend link stays up).
+async function open(page, route) {
+    await page.evaluate(() => (window.location.hash = '#/__demo_blank'));
+    await sleep(100);
+    await page.evaluate((r) => (window.location.hash = '#' + r), route);
+    await settle(page);
+}
+
+async function runShow(page, screen) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`show() took longer than ${SHOW_TIMEOUT / 1000}s`)), SHOW_TIMEOUT);
+    });
+    try {
+        await Promise.race([screen.show(page, expect), timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+    await sleep(300); // let the last change paint
+}
+
+const firstLine = (e) => String(e?.message || e).split('\n').filter(Boolean)[0];
+
 async function main() {
     const plan = await loadPlan();
     const dir = join(OUT, LABEL);
@@ -88,7 +130,7 @@ async function main() {
         // Wails' dev-mode browser bridge throws its own harmless errors in a plain
         // browser; only the app's errors count.
         if ((e.stack || '').includes('/wails/ipc.js')) return;
-        errors.push(String(e));
+        errors.push(`app error: ${String(e)}`);
     });
 
     await waitForBackend(page);
@@ -96,28 +138,56 @@ async function main() {
     const shots = [];
     for (let i = 0; i < plan.shots.length; i++) {
         const shot = plan.shots[i];
-        // Re-render the screen from scratch: an unmatched route renders nothing, then the
-        // real one (hash changes don't reload the page, so the backend link stays up).
-        await page.evaluate(() => (window.location.hash = '#/__demo_blank'));
-        await sleep(100);
-        await page.evaluate((r) => (window.location.hash = '#' + r), shot.route);
         let ok = true;
         try {
-            await settle(page);
-            const picked = {};
-            for (const step of shot.steps) {
-                await runStep(page, step, picked);
-                await settle(page);
+            await open(page, shot.route);
+            if (shot.script) {
+                await runShow(page, (await screensOf(shot.script))[shot.index]);
+            } else {
+                const picked = {};
+                for (const step of shot.steps) {
+                    await runStep(page, step, picked);
+                    await settle(page);
+                }
             }
         } catch (e) {
             ok = false;
-            notes.push(`${LABEL} ${shot.route}: ${String(e).split('\n')[0]}`);
+            const msg = `${LABEL} "${shot.title}": ${firstLine(e)}`;
+            if (shot.script && LABEL === 'after') {
+                errors.push(`demo script failed: ${msg}`);
+            } else if (!shot.script) {
+                notes.push(msg);
+            } // a script stopping on main is the expected "before"
         }
         const name = shot.route.replace(/\//g, '-').replace(/^-|-$/g, '') || 'dashboard';
         const file = `${LABEL}/${String(i + 1).padStart(2, '0')}-${name}.png`;
         await page.screenshot({path: join(OUT, file), fullPage: true});
         shots.push({route: shot.route, file, ok});
-        console.log(`${LABEL}: shot ${shot.route}${shot.steps.length ? ` (+${shot.steps.length} steps)` : ''} → ${file}${ok ? '' : ' (steps failed)'}`);
+        console.log(`${LABEL}: shot "${shot.title}" → ${file}${ok ? '' : ' (stopped early)'}`);
+    }
+
+    if (LABEL === 'after') {
+        for (const script of plan.regression || []) {
+            let screens;
+            try {
+                screens = await screensOf(script);
+            } catch (e) {
+                errors.push(`regression ${basename(script)}: doesn't load: ${firstLine(e)}`);
+                continue;
+            }
+            for (const screen of screens) {
+                try {
+                    await open(page, screen.route);
+                    await runShow(page, screen);
+                    console.log(`regression ok: ${basename(script)} "${screen.name}"`);
+                } catch (e) {
+                    errors.push(`regression ${basename(script)} "${screen.name}": ${firstLine(e)}`);
+                    const shot = join(OUT, 'regression-failures', `${basename(script, '.mjs')}-${screen.name.replace(/\W+/g, '-')}.png`);
+                    await mkdir(join(OUT, 'regression-failures'), {recursive: true});
+                    await page.screenshot({path: shot, fullPage: true});
+                }
+            }
+        }
     }
     await writeFile(join(OUT, `${LABEL}.json`), JSON.stringify({shots, notes}, null, 2) + '\n');
     await browser.close();
@@ -137,8 +207,9 @@ async function main() {
             })),
         };
         await writeFile(join(OUT, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-        if (errors.length) {
-            console.error('the app threw errors:\n' + errors.join('\n'));
+        const problems = [...(plan.problems || []), ...errors];
+        if (problems.length) {
+            console.error('\nDEMO FAILED:\n- ' + problems.join('\n- '));
             process.exit(1);
         }
     }

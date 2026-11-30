@@ -11,17 +11,30 @@ import (
 	"github.com/thegamer1907/gopal-v2/bot/internal/store"
 )
 
-// IssueClient is the part of the GitHub client the issue job needs (fake in tests).
-type IssueClient interface {
+// GitHubAPI is the part of the GitHub client the runner uses (fake in tests).
+type GitHubAPI interface {
 	EnsureLabel(ctx context.Context, l github.Label) error
 	FindIssue(ctx context.Context, label, marker string) (github.Issue, bool, error)
 	CreateIssue(ctx context.Context, title, body string, labels []string) (github.Issue, error)
 	AddLabels(ctx context.Context, number int64, labels ...string) error
+	// M6
+	ListPRs(ctx context.Context) ([]github.PR, error)
+	GetPR(ctx context.Context, number int64) (github.PR, error)
+	PRFiles(ctx context.Context, number int64) ([]string, error)
+	RunsForSHA(ctx context.Context, workflowFile, sha string) ([]github.Run, error)
+	RunJobs(ctx context.Context, runID int64) ([]github.Job, error)
+	RunArtifact(ctx context.Context, runID int64, name string) (github.Artifact, bool, error)
+	DownloadArtifact(ctx context.Context, id int64) ([]byte, error)
+	CreateComment(ctx context.Context, number int64, body string) (github.Comment, error)
+	Merge(ctx context.Context, number int64, sha, title string) (string, error)
+	Tags(ctx context.Context) ([]string, error)
+	CreateTag(ctx context.Context, tag, sha string) error
+	ReleaseByTag(ctx context.Context, tag string) (github.Release, bool, error)
 }
 
 // Labels: from-client marks every bot issue (and is how we find them again);
-// ready-for-claude is added in a second call, after the body is final, so the
-// "labeled" event that starts claude.yml sees the complete issue.
+// ready-for-claude starts claude.yml. Both are set when the issue is created (the body is
+// final by then); a found issue missing ready-for-claude gets it added.
 var (
 	labelFromClient = github.Label{Name: "from-client", Color: "0e8a16", Description: "Request from the client via gopal-bot"}
 	labelReady      = github.Label{Name: "ready-for-claude", Color: "7057ff", Description: "Confirmed spec: Claude Code builds it (claude.yml)"}
@@ -86,7 +99,9 @@ func (r *Runner) createIssue(ctx context.Context, it store.OutboxItem) outcome {
 		return fail(fmt.Errorf("look up existing issue: %w", err))
 	}
 	if !found {
-		if is, err = r.GitHub.CreateIssue(ctx, "[bot] "+spec.Title, body, []string{labelFromClient.Name}); err != nil {
+		// Both labels in the one create call: adding ready-for-claude a second later made
+		// GitHub log (and send) it twice, starting Claude twice (issues #1 and #4).
+		if is, err = r.GitHub.CreateIssue(ctx, "[bot] "+spec.Title, body, []string{labelFromClient.Name, labelReady.Name}); err != nil {
 			return fail(fmt.Errorf("create issue: %w", err))
 		}
 	}

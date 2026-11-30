@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -21,14 +23,29 @@ type Request struct {
 	QueuedAt    time.Time // zero unless queued
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+
+	// M6: the build. HeadSHA is the PR's current head; demo and ship buttons bind to it.
+	PRNumber         int64
+	PRURL            string
+	HeadSHA          string
+	CIFixAttempts    int
+	Stalled          string // why it's stuck and waiting on Harshit ("" = not stalled)
+	AdminApprovedSHA string // /approve for a PR touching bot/ or .github/
+	ShipSHA          string // the head the client tapped 🚀 on
+	MergeSHA         string
+	Tag              string
+	ReleaseURL       string
+	SeenCommentID    int64 // newest issue/PR comment already looked at
 }
 
-const reqCols = `id, state, created_by, title, spec_version, COALESCE(issue_number,0), issue_url, COALESCE(queued_at,0), created_at, updated_at`
+const reqCols = `id, state, created_by, title, spec_version, COALESCE(issue_number,0), issue_url, COALESCE(queued_at,0), created_at, updated_at,
+	pr_number, pr_url, head_sha, ci_fix_attempts, stalled, admin_approved_sha, ship_sha, merge_sha, tag, release_url, seen_comment_id`
 
 func scanRequest(r interface{ Scan(...any) error }) (Request, error) {
 	var x Request
 	var queued, created, updated int64
-	err := r.Scan(&x.ID, &x.State, &x.CreatedBy, &x.Title, &x.SpecVersion, &x.IssueNumber, &x.IssueURL, &queued, &created, &updated)
+	err := r.Scan(&x.ID, &x.State, &x.CreatedBy, &x.Title, &x.SpecVersion, &x.IssueNumber, &x.IssueURL, &queued, &created, &updated,
+		&x.PRNumber, &x.PRURL, &x.HeadSHA, &x.CIFixAttempts, &x.Stalled, &x.AdminApprovedSHA, &x.ShipSHA, &x.MergeSHA, &x.Tag, &x.ReleaseURL, &x.SeenCommentID)
 	if queued != 0 {
 		x.QueuedAt = time.UnixMilli(queued)
 	}
@@ -248,4 +265,51 @@ func nullIfEmpty(s string) any {
 		return nil
 	}
 	return s
+}
+
+// buildCols are the M6 columns SetRequestBuild may write.
+var buildCols = map[string]bool{"pr_number": true, "pr_url": true, "head_sha": true, "ci_fix_attempts": true, "stalled": true,
+	"admin_approved_sha": true, "ship_sha": true, "merge_sha": true, "tag": true, "release_url": true, "seen_comment_id": true}
+
+// SetRequestBuild writes M6 build fields, e.g. {"head_sha": sha, "ci_fix_attempts": 0}.
+func (q *Q) SetRequestBuild(ctx context.Context, id int64, fields map[string]any) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		if !buildCols[k] {
+			return fmt.Errorf("SetRequestBuild: unknown column %q", k)
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // stable SQL
+	sets := make([]string, 0, len(keys)+1)
+	args := make([]any, 0, len(keys)+2)
+	for _, k := range keys {
+		sets = append(sets, k+" = ?")
+		args = append(args, fields[k])
+	}
+	sets = append(sets, "updated_at = ?")
+	args = append(args, q.ms(), id)
+	_, err := q.ex.ExecContext(ctx, `UPDATE requests SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	return err
+}
+
+// AddDemo records that a head was shown to the client; false if it already was.
+func (q *Q) AddDemo(ctx context.Context, requestID int64, sha string, runID int64) (bool, error) {
+	res, err := q.ex.ExecContext(ctx, `INSERT INTO demos(request_id, head_sha, run_id, sent_at) VALUES (?,?,?,?)
+		ON CONFLICT(request_id, head_sha) DO NOTHING`, requestID, sha, runID, q.ms())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// HasDemo reports whether a head was already shown.
+func (q *Q) HasDemo(ctx context.Context, requestID int64, sha string) (bool, error) {
+	var n int
+	err := q.ex.QueryRowContext(ctx, `SELECT COUNT(*) FROM demos WHERE request_id = ? AND head_sha = ?`, requestID, sha).Scan(&n)
+	return n > 0, err
 }

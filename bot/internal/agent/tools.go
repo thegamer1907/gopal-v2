@@ -37,7 +37,7 @@ type RequestTools interface {
 
 // IsRequestTool reports whether a tool name belongs to RequestTools.
 func IsRequestTool(name string) bool {
-	return name == "draft_spec" || name == "propose_spec_for_confirmation" || name == "cancel_request"
+	return name == "draft_spec" || name == "propose_spec_for_confirmation" || name == "cancel_request" || name == "request_changes"
 }
 
 func requestToolDefs() []anthropic.BetaToolUnionParam {
@@ -65,6 +65,16 @@ func requestToolDefs() []anthropic.BetaToolUnionParam {
 				"readback_devanagari": map[string]any{"type": "string", "description": "The same read-back in Devanagari when the reply mode is voice and you're talking to the client; otherwise \"\"."},
 			},
 			[]string{"readback", "readback_devanagari"}),
+		strictTool("request_changes",
+			"Send a change to Claude for a request that is being built or whose demo was shown (state \"being built\" or \"demo sent\"): what's wrong or different from what he wants. "+
+				"Use this, not draft_spec, for changes to that same request; a new, unrelated wish is a new request. Write the instruction in English, precise and checkable in the app; keep his words in client_quotes. "+
+				"The new version comes back as a new demo.",
+			map[string]any{
+				"request_id":     map[string]any{"type": "integer", "description": "The request number from the Requests section."},
+				"instruction_en": map[string]any{"type": "string", "description": "What to change, e.g. \"Make the total row bold too, not only the header.\""},
+				"client_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			},
+			[]string{"request_id", "instruction_en", "client_quotes"}),
 		strictTool("cancel_request",
 			"Ask the user to confirm dropping one of their requests (sends Yes/No buttons; it's cancelled only on the tap). Use when they say they don't want it any more.",
 			map[string]any{

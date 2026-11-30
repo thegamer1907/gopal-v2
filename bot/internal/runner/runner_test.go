@@ -47,6 +47,7 @@ type fakeTG struct {
 	buttons   []SendButtonsJob // SendButtons calls (Tokens unset)
 	answered  []AnswerCallbackJob
 	cleared   []ClearButtonsJob
+	albums    []fakeAlbum
 }
 
 func (f *fakeTG) SendButtons(_ context.Context, chatID int64, text string, rows [][]telegram.Button) (int64, error) {
@@ -1055,6 +1056,8 @@ func TestMediaOffGetsFixedReply(t *testing.T) {
 // ---- change requests (M5) ----
 
 type fakeIssues struct {
+	build   *fakeBuild // M6 state, see fakegh_test.go
+	created [][]string // labels passed to each CreateIssue
 	mu      sync.Mutex
 	issues  []github.Issue
 	labels  map[int64][]string
@@ -1089,6 +1092,12 @@ func (f *fakeIssues) CreateIssue(_ context.Context, title, body string, labels [
 	}
 	f.creates++
 	is := github.Issue{Number: int64(100 + len(f.issues)), URL: fmt.Sprintf("https://github.com/o/r/issues/%d", 100+len(f.issues)), Body: "# " + title + "\n" + body}
+	for _, l := range labels {
+		is.Labels = append(is.Labels, struct {
+			Name string `json:"name"`
+		}{l})
+	}
+	f.created = append(f.created, labels)
 	f.issues = append(f.issues, is)
 	return is, nil
 }
@@ -1129,7 +1138,7 @@ func (e *env) buttonData(label string) string {
 	return ""
 }
 
-func (e *env) requestRunner(gh IssueClient) *Runner {
+func (e *env) requestRunner(gh GitHubAPI) *Runner {
 	r := e.runner()
 	if gh != nil {
 		r.GitHub = gh
@@ -1184,7 +1193,8 @@ func TestRequestReadbackTapCreatesIssue(t *testing.T) {
 		t.Fatalf("request %+v", req)
 	}
 	if gh.creates != 1 || !strings.Contains(gh.issues[0].Body, "<!-- gopal-bot:request=1 spec=1 -->") ||
-		strings.Join(gh.labels[100], ",") != "ready-for-claude" || strings.Join(gh.ensured, ",") != "from-client,ready-for-claude" {
+		len(gh.created) != 1 || strings.Join(gh.created[0], ",") != "from-client,ready-for-claude" || len(gh.labels[100]) != 0 ||
+		strings.Join(gh.ensured, ",") != "from-client,ready-for-claude" {
 		t.Fatalf("github %+v labels %v ensured %v", gh.issues, gh.labels, gh.ensured)
 	}
 	if len(e.tg.answered) != 1 || len(e.tg.cleared) != 1 || e.tg.cleared[0].MessageID != 5001 {

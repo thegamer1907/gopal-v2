@@ -109,3 +109,65 @@ test('real App.tsx: known screens exist and pages map', () => {
     assert.deepEqual(screensForFiles(['frontend/src/pages/SavedBills.tsx'], files, app), ['/purchase-bills']);
     assert.ok(screensForFiles(['frontend/src/lib/savedBills.ts'], files, app).includes('/purchase-bills'));
 });
+
+import {mkdtempSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {issueFromBody, planForPR, loadScript} from './plan.mjs';
+
+function demosDir(files) {
+    const dir = mkdtempSync(join(tmpdir(), 'demos-'));
+    for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body);
+    return dir;
+}
+
+const GOOD = `export const screens = [{name: 'Add Order: low rate', route: '/orders/new', async show(page, expect) {}}];`;
+
+test('issueFromBody', () => {
+    assert.equal(issueFromBody('Closes #4\nmore'), 4);
+    assert.equal(issueFromBody('fixes: #12'), 12);
+    assert.equal(issueFromBody('see #4'), 0);
+});
+
+test('a PR with its demo script uses it; other scripts become regression checks', async () => {
+    const dir = demosDir({'issue-4.mjs': GOOD, 'example.mjs': GOOD, 'issue-1.mjs': GOOD, 'README.md': 'x'});
+    const p = await planForPR({body: 'Closes #4', changed: ['frontend/src/pages/Items.tsx'], files: FILES, appSource: APP, demosDir: dir, botPR: true});
+    assert.equal(p.source, 'script');
+    assert.deepEqual(p.shots.map((s) => [s.route, s.title, s.index]), [['/orders/new', 'Add Order: low rate', 0]]);
+    assert.deepEqual(p.regression.map((f) => f.split('/').pop()), ['example.mjs', 'issue-1.mjs']);
+    assert.match(p.notes.join(), /also touch \(not shown\): \/items/);
+    assert.deepEqual(p.problems, []);
+});
+
+test('a bot PR that changes the app without a script is a problem', async () => {
+    const dir = demosDir({'example.mjs': GOOD});
+    const p = await planForPR({body: 'Closes #9', changed: ['frontend/src/pages/Items.tsx'], files: FILES, appSource: APP, demosDir: dir, botPR: true});
+    assert.match(p.problems.join(), /add e2e\/demos\/issue-9\.mjs/);
+    assert.equal(p.source, 'files'); // still shows something
+    // Not a bot PR, or no app change: no problem.
+    const human = await planForPR({body: 'Closes #9', changed: ['frontend/src/pages/Items.tsx'], files: FILES, appSource: APP, demosDir: dir, botPR: false});
+    assert.deepEqual(human.problems, []);
+    const docs = await planForPR({body: 'Closes #9', changed: ['docs/UI.md', 'frontend/src/lib/x.test.ts'], files: FILES, appSource: APP, demosDir: dir, botPR: true});
+    assert.deepEqual(docs.problems, []);
+});
+
+test('broken scripts are reported', async () => {
+    const dir = demosDir({
+        'issue-5.mjs': `export const screens = [{name: 'x', route: '/orders/:id', async show() {}}, {route: '/items'}];`,
+        'issue-6.mjs': `this is not javascript`,
+        'issue-7.mjs': `export const screens = [];`,
+    });
+    let p = await planForPR({body: 'Closes #5', changed: [], files: FILES, appSource: APP, demosDir: dir, botPR: true});
+    assert.match(p.problems.join(), /route must be a plain route/);
+    assert.match(p.problems.join(), /needs a name/);
+    p = await planForPR({body: 'Closes #6', changed: [], files: FILES, appSource: APP, demosDir: dir, botPR: true});
+    assert.match(p.problems.join(), /doesn't load/);
+    const {problems} = await loadScript(join(dir, 'issue-7.mjs'));
+    assert.match(problems.join(), /exports no screens/);
+});
+
+test('the shipped example script is valid', async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const {screens, problems} = await loadScript(join(here, 'demos', 'example.mjs'));
+    assert.deepEqual(problems, []);
+    assert.ok(screens.length >= 1);
+});

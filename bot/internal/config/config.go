@@ -37,6 +37,10 @@ type Config struct {
 	GitHubAppID   string
 	GitHubKeyPath string // PEM file of the App's private key (secret)
 	GitHubRepo    string // owner/name, default thegamer1907/gopal-v2
+	// GitHubEventsURL is a smee.io channel relaying the App's webhooks (M6). Optional:
+	// without it the bot still checks GitHub every ReconcileEvery.
+	GitHubEventsURL string
+	ReconcileEvery  time.Duration
 }
 
 const (
@@ -62,6 +66,7 @@ func Load(getenv func(string) string) (Config, error) {
 		GitHubAppID:     strings.TrimSpace(getenv("GITHUB_APP_ID")),
 		GitHubKeyPath:   strings.TrimSpace(getenv("GITHUB_APP_PRIVATE_KEY")),
 		GitHubRepo:      orDefault(getenv("GITHUB_REPO"), "thegamer1907/gopal-v2"),
+		GitHubEventsURL: strings.TrimSpace(getenv("GITHUB_EVENTS_URL")),
 	}
 	switch c.STTMode {
 	case "codemix", "transcribe", "translit", "verbatim":
@@ -77,6 +82,12 @@ func Load(getenv func(string) string) (Config, error) {
 	var perr error
 	if c.GitHubAppID != "" && c.GitHubKeyPath == "" {
 		errs = append(errs, errors.New("GITHUB_APP_PRIVATE_KEY (path to the App's .pem) is required with GITHUB_APP_ID"))
+	}
+	if c.GitHubEventsURL != "" && !strings.HasPrefix(c.GitHubEventsURL, "https://smee.io/") {
+		errs = append(errs, errors.New("GITHUB_EVENTS_URL must be a https://smee.io/<channel> URL"))
+	}
+	if c.ReconcileEvery, perr = time.ParseDuration(orDefault(getenv("GITHUB_CHECK_EVERY"), "2m")); perr != nil || c.ReconcileEvery < 30*time.Second {
+		errs = append(errs, errors.New("GITHUB_CHECK_EVERY must be a duration of at least 30s"))
 	}
 	if strings.Count(c.GitHubRepo, "/") != 1 {
 		errs = append(errs, errors.New("GITHUB_REPO must be owner/name"))

@@ -4,6 +4,81 @@ Newest entry on top. Each entry covers what was done, any decisions, what was ve
 
 ---
 
+## 2026-11-30 (night) — First real M6 run: duplicate Claude runs, useless demo; fixed
+**Found (issue #4 → PR #5, red border when Rate < Final Rate):**
+- 4 Claude runs again: GitHub logged and sent `ready-for-claude` twice (event ids show it; same on issue #1). The
+  first run worked, the second queued behind it, and Harshit cancelled it.
+- The demo showed an empty Add Order form (no steps in Claude's block), plus 3 unrelated screens picked by the
+  changed-files check (pages importing `lib/markup.ts`). The block was invisible on GitHub (an HTML comment).
+
+**Fixed:**
+- **Bot:** issues are created with both labels in one call (fake GitHub now honours creation labels; the test asserts
+  no second add).
+- **claude.yml:** label runs use a per-issue group where the newest wins; comment runs still queue.
+- **Demo scripts** (DECISIONS 2026-11-30):
+  - `e2e/demos/issue-<N>.mjs` with `show(page, expect)`, plus `README.md` and `example.mjs`.
+  - `plan.mjs` `planForPR` uses the script; other scripts run as regression; a bot PR without a script is a problem.
+  - `demo.mjs` runs `show` before each shot, fails the "after" run on a failing script or problem, and tolerates
+    "before".
+  - `ci.yml` passes `BOT_PR`; `claude.yml` rule 9 asks for the script plus a visible "## Demo" line.
+
+**Verified locally on a seeded app (fake HOME):**
+- the example script passes; its Add Order screenshot shows the customer and item picked, with Final Rate and Rate
+  filled from the seed
+- a script expecting a missing element fails the after run (exit 1) and is tolerated on before
+- planner tests: 12 pass
+
+**Next:** merge, then update PR #5's branch, so CI fails for the missing script, the bot's auto-fix asks Claude, and
+Claude adds `issue-4.mjs`. That's the real test of the loop and of a proper demo.
+
+---
+
+## 2026-11-30 (evening) — M6 step 3 built: reconciler, demo to the client, 🚀 ship/release, ✏️ changes
+**Harshit's decisions:** webhooks now (relayed); 🚀 = merge + tag + release; a hand merge is also tagged and released.
+
+**Did:**
+- `store` migration 12: build columns on `requests` (pr, head_sha, ci_fix_attempts, stalled, admin_approved_sha,
+  ship_sha, merge_sha, tag, release_url) and a `demos` table (one demo per head). `SetRequestBuild`, `AddDemo`/`HasDemo`.
+- `lifecycle/build.go`: `TrackPR`, `DemoReady`, `CIFailed` (2 fixes, then stalled), `Stall`, `RequestChanges`,
+  `Approve`, `ResumeShip`, `ShipFailed`, `Merged`, `Released` (starts the next queued request). `Tap` gained
+  ship_ok/ship_change, bound to the head SHA.
+- `github/build.go`: PRs, PR files, workflow runs by SHA, jobs, artifact download (zip via redirect), comments,
+  merge-with-SHA (`ErrHeadMoved` on 409), tags, `CreateTag` (idempotent on the same commit), `ReleaseByTag`;
+  `NextPatchTag`.
+- `internal/demo`: `Unzip` (manifest + PNGs) and `ForClient`/`ForHarshit` (PR body markers; Roman → text,
+  Devanagari → voice).
+- `internal/ghevents`: smee.io SSE listener; events are only nudges, deduped by delivery id, with reconnects.
+- `telegram.SendPhotos` (sendMediaGroup, or sendPhoto for one picture).
+- `runner/reconcile.go` + `buildjobs.go`: the reconcile loop (2m + nudges), and the `demo.send`,
+  `tg.send_photos`, `gh.comment`, `gh.ship`, `gh.release` and `noop` jobs. 🚀/✏️ taps, `/approve <n>`; `/requests`
+  shows stalls and PR links.
+- `agent`: `request_changes` tool and prompt lines (changes to a request being built or demoed go to Claude, not a
+  new draft; 🚀 approves, words don't).
+- Config: `GITHUB_EVENTS_URL` (smee channel, created and put in `bot/.env`), `GITHUB_CHECK_EVERY` (2m).
+
+**Verified:**
+- `go vet` is clean and `go test ./...` and `-race` are green. New tests cover: lifecycle M6 transitions (stale
+  heads, once-per-head demos, push after demo, ship/ship_change, CI fix limit, approve, merge/release → next
+  queued); demo unzip/markers; SendPhotos; the relay listener (dedupe, irrelevant events, multi-line data);
+  NextPatchTag; and runner end-to-end with an in-memory GitHub. The runner cases are: PR → CI running → green →
+  demo (client album/intro/buttons, admin copy) → 🚀 → merge → v0.15.2 → release → next request starts; CI red ×3 →
+  2 `@claude` comments then stalled; `.github/` file blocks 🚀 until `/approve`; ✏️ → `request_changes` →
+  `@claude` comment → push kills the old 🚀 → new demo; hand merge → tag + release; no PR after 2 h → one note.
+- Mutation check: disabling the bot/.github guard fails `TestShipNeedsApprovalForBotFiles`.
+- Before restarting: the dev DB's only request (#1) is already `released`, so no surprise release. The bot was
+  restarted, migration 12 applied, and it logs "listening for GitHub events".
+
+**Not verified yet:** anything against real GitHub and Telegram. That needs the App's webhook pointed at the smee
+channel (events: pull_request, workflow_run, check_suite, release, issues, issue_comment, push), then a real
+request end to end. Prompt changes are untested with the real model (paid).
+
+**Next steps:**
+1. Harshit: point the App's webhook at the smee channel and tick the events.
+2. A real request: read-back → ✅ → issue → PR → CI → demo on the phone → ✏️ once → new demo → 🚀 → release.
+3. Then M7 (admin commands, escalations, cost caps).
+
+---
+
 ## 2026-12-01 (early) — M5 built: spec read-back → buttons → GitHub issue, plus claude.yml
 **Harshit's decisions:** bot M5 plus a minimal `claude.yml` now (CI and demo in M6); a GitHub App for auth; photos
 described in words and never uploaded (public repo); Claude Code in Actions on the subscription token.

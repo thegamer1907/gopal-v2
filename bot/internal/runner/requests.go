@@ -26,6 +26,13 @@ type requestSession struct {
 	proposal *proposal
 	cancel   *cancelAsk
 	started  []store.Request // requests created this turn (the admin is told)
+	changes  []changeAsk     // request_changes calls: sent to Claude with the reply
+}
+
+type changeAsk struct {
+	req    store.Request
+	body   string // the PR comment
+	quotes []string
 }
 
 type proposal struct {
@@ -52,6 +59,8 @@ func (s *requestSession) RunRequestTool(ctx context.Context, name string, input 
 		out, err = s.propose(ctx, input)
 	case "cancel_request":
 		out, err = s.askCancel(ctx, input)
+	case "request_changes":
+		out, err = s.requestChanges(ctx, input)
 	default:
 		return "unknown tool " + name, true
 	}
@@ -148,6 +157,42 @@ func (s *requestSession) askCancel(ctx context.Context, input []byte) (string, e
 	return fmt.Sprintf("Yes/No buttons to cancel request #%d will be sent after your reply.", req.ID), nil
 }
 
+func (s *requestSession) requestChanges(ctx context.Context, input []byte) (string, error) {
+	var in struct {
+		RequestID   int64    `json:"request_id"`
+		Instruction string   `json:"instruction_en"`
+		Quotes      []string `json:"client_quotes"`
+	}
+	if err := json.Unmarshal(input, &in); err != nil {
+		return "", &lifecycle.Rejection{Reason: "invalid input: " + err.Error()}
+	}
+	in.Instruction = strings.TrimSpace(in.Instruction)
+	if in.Instruction == "" {
+		return "", &lifecycle.Rejection{Reason: "instruction_en is required"}
+	}
+	var req store.Request
+	err := s.r.Store.Tx(ctx, func(q *store.Q) error {
+		var err error
+		req, err = s.r.Lifecycle.RequestChanges(ctx, q, in.RequestID, "agent:"+s.job.Role)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	// Starts with "@claude": the only kind of bot comment claude.yml acts on.
+	body := "@claude " + in.Instruction
+	if len(in.Quotes) > 0 {
+		who := "The client's"
+		if s.job.Role == "admin" {
+			who = "Harshit's"
+		}
+		body += "\n\n" + who + " words (as received; voice notes are speech-to-text):\n> " + strings.Join(in.Quotes, "\n>\n> ")
+	}
+	body += "\n\nUpdate this PR (same branch), keep the regression tests, update the demo block if the screens change, and refresh the For the client summary."
+	s.changes = append(s.changes, changeAsk{req: req, body: body, quotes: in.Quotes})
+	return fmt.Sprintf("Sent to Claude on PR #%d. A new demo will follow when it's ready.", req.PRNumber), nil
+}
+
 // ---- messages with buttons ----
 
 // SendButtonsJob ("tg.send_buttons"): a message with an inline keyboard. Tokens are the
@@ -216,8 +261,8 @@ func (r *Runner) sendButtons(ctx context.Context, it store.OutboxItem) outcome {
 
 var stateWords = map[string]string{
 	"draft": "draft (being discussed)", "spec_pending_ok": "waiting for the ✅ tap on the read-back",
-	"queued": "queued (starts after the current one)", "building": "being built", "demo_sent": "demo sent",
-	"shipping": "shipping", "releasing": "releasing",
+	"queued": "queued (starts after the current one)", "building": "being built", "demo_sent": "demo sent (waiting for 🚀 or changes)",
+	"shipping": "shipping (being merged)", "releasing": "releasing (new version being built)",
 }
 
 // requestsContext describes the open requests for the system prompt, with the full

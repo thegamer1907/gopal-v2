@@ -183,3 +183,21 @@ func TestErrors(t *testing.T) {
 		t.Fatalf("missing installation: %v", err)
 	}
 }
+
+func TestNextPatchTag(t *testing.T) {
+	cases := []struct {
+		tags []string
+		want string
+	}{
+		{[]string{"v0.15.1", "v0.15.0", "v0.14.0"}, "v0.15.2"},
+		{[]string{"v1.2.9", "v1.2.10", "v1.3.0-rc1", "bot-v9.9.9"}, "v1.2.11"},
+		{[]string{"v0.9.0", "v0.10.0"}, "v0.10.1"},
+		{[]string{"latest", "bot-v1.0.0"}, "v0.0.1"},
+		{nil, "v0.0.1"},
+	}
+	for _, c := range cases {
+		if got := NextPatchTag(c.tags); got != c.want {
+			t.Errorf("NextPatchTag(%v) = %s, want %s", c.tags, got, c.want)
+		}
+	}
+}
