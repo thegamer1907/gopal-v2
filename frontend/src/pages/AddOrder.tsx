@@ -537,6 +537,7 @@ export function AddOrder() {
                                             key={line.id}
                                             ref={i === lines.length - 1 ? lastRowRef : undefined}
                                             className={cn('border-t', belowCost && 'outline outline-2 -outline-offset-2 outline-red-500')}
+                                            data-testid={`order-line-${i}`}
                                             data-below-cost={belowCost || undefined}
                                         >
                                             <td>
@@ -591,6 +592,7 @@ export function AddOrder() {
                                             <td>
                                                 <NumberInput
                                                     className="w-20 text-right"
+                                                    data-testid={`order-rate-${i}`}
                                                     value={line.rate}
                                                     onChange={(v) => updateLine(line.id, {rate: v})}
                                                 />
