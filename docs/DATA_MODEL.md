@@ -26,6 +26,13 @@ keep it in sync with the Go DB layer.
 >   transforms the existing rows in place (or an explicit, upfront conversation with the
 >   client about what would be lost) — not a slice append, and never a wipe. Flag this
 >   loudly and get sign-off before writing anything shaped like that.
+>
+> **Upgrade check (CI, since 2026-11-30):** `internal/db/testdata/upgrade/vX.Y.Z.sql` are
+> snapshots of a database as each release leaves it (fake seed data, text SQL).
+> `TestUpgradeFromReleaseSnapshots` loads each one, runs today's migrations on it, and fails
+> if any table loses a row or the app can't read it back. It runs in `go test ./internal/...`
+> locally and in `ci.yml`. **At every release that changes the schema, add a snapshot:**
+> `go run ./cmd/seed -snapshot vX.Y.Z` (on the release commit), then commit it.
 
 ---
 

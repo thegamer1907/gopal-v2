@@ -1348,3 +1348,19 @@ have to re-litigate.
   runs, and that tests use `internal/dbtest`.
 - **Client summary language:** `claude.yml` now asks Claude to write the PR's *For the client* section in Roman
   Hindi with a Devanagari copy, so gopal-bot can send it as is, without an API call to rewrite it.
+
+### 2026-11-30 — CI on every PR (`ci.yml`): checks, bot tests, upgrade check, demo screenshots
+- **Decision:** `.github/workflows/ci.yml` runs on every PR and push to main. Its jobs: `checks` (Vitest, frontend
+  build, Go vet/test incl. the upgrade check), `bot` (gopal-bot's module), and `e2e-demo` (the real app in
+  `wails dev` on Ubuntu 24.04 under xvfb with `-tags webkit2_41`, on a seeded fake database found via
+  `XDG_CONFIG_HOME`; Playwright screenshots every screen into the `demo` artifact).
+- **Upgrade check:** text SQL snapshots per release in `internal/db/testdata/upgrade/` (from
+  `go run ./cmd/seed -snapshot vX.Y.Z`). They're migrated by `TestUpgradeFromReleaseSnapshots`, which fails on any
+  lost row. Proven by a deliberately destructive migration that failed it. The first snapshot is v0.15.1: the schema
+  is unchanged since that tag. It's a normal Go test rather than its own job, so it runs locally too.
+- **Why:** PRs from Claude Code need automatic proof before anyone looks, the client's data must survive every
+  update, and gopal-bot needs screenshots to show the client (M6). Free on a public repo.
+- **Notes:**
+  - the e2e package is separate (`e2e/package.json`), so the app's dependencies don't change
+  - Wails' dev-mode bridge throws harmless errors in a plain browser; `demo.mjs` ignores errors from `/wails/ipc.js`
+  - the app takes about 1 minute to start in CI
