@@ -31,14 +31,14 @@ logs:
 
 # ---- Production (M8, bot/docs/OPERATIONS.md) ----
 PROD = docker compose -f docker-compose.yml -f docker-compose.prod.yml
-# On the server, from ~/gopal-v2/bot:
+# On the server, from ~/gopal-v2/bot: pull CI's image (BOT_TAG=sha-<commit> to roll back) and restart.
 prod-up:
-	$(PROD) up -d --build
+	$(PROD) pull -q bot && $(PROD) up -d --no-build --remove-orphans
 # From the Mac: deploy what's pushed to main. HOST=ubuntu@<ip> (or set it in the env).
 REMOTE = ssh $(HOST) 'cd ~/gopal-v2 && git pull --ff-only -q && cd bot &&
 prod-deploy:
 	@test -n "$(HOST)" || (echo "HOST=ubuntu@<server ip> is required" && exit 1)
-	$(REMOTE) $(PROD) up -d --build && $(PROD) ps'
+	$(REMOTE) make prod-up && $(PROD) ps'
 prod-logs:
 	@test -n "$(HOST)" || (echo "HOST=ubuntu@<server ip> is required" && exit 1)
 	ssh $(HOST) 'cd ~/gopal-v2/bot && $(PROD) logs --tail 100 -f bot'

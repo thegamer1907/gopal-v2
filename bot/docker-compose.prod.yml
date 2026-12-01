@@ -1,11 +1,13 @@
-# Production override (M8), used on the server together with docker-compose.yml:
-#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-# (or `make prod-up`). Adds Caddy for HTTPS webhooks and a daily database backup.
+# Production override (M8), used on the server together with docker-compose.yml
+# (`make prod-up`). The bot image is built by CI (.github/workflows/bot-image.yml) and
+# pulled from GHCR, never built on the server; BOT_TAG picks a version (default main,
+# or sha-<commit> to roll back). Adds Caddy for HTTPS webhooks and a daily backup.
 # bot/.env on the server holds the prod token and secrets, plus PUBLIC_HOST and
 # PUBLIC_URL; see bot/docs/OPERATIONS.md.
 services:
   bot:
-    image: gopal-bot:prod
+    image: ghcr.io/thegamer1907/gopal-bot:${BOT_TAG:-main}
+    pull_policy: always
     environment:
       TELEGRAM_MODE: webhook
       LISTEN_ADDR: ":8080"

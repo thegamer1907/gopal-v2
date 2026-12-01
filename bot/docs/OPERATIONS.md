@@ -8,7 +8,7 @@ How the production bot runs, and how to deploy, check, back up and fix it.
 | Telegram bot | **prod** bot (its own @BotFather token), the one the client uses | **dev** bot (the old token) |
 | Telegram updates | webhook: `https://<PUBLIC_HOST>/tg/<derived path>` | long-polling |
 | GitHub events | App webhook → `https://<PUBLIC_HOST>/gh` (HMAC-checked) | none (checks GitHub every 2 min) |
-| Started with | `make prod-up` (on the server) or `make prod-deploy HOST=…` (from the Mac) | `make up` |
+| Started with | `make prod-up` (on the server) or `make prod-deploy HOST=gopal-prod` (from the Mac); image from GHCR | `make up` (builds locally) |
 | Compose files | `docker-compose.yml` + `docker-compose.prod.yml` (adds Caddy and backups) | `docker-compose.yml` |
 
 The server is an **Oracle Cloud Always Free** VM (Ubuntu 24.04, Ampere A1), and the account is upgraded to
@@ -49,7 +49,9 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 git clone https://github.com/thegamer1907/gopal-v2.git ~/gopal-v2
 ```
 Copy `bot/.env` (with the prod values below) and `bot/secrets/github-app.pem` to `~/gopal-v2/bot/` with `scp`.
-Never commit them. In the prod `.env`:
+Never commit them. Run `chmod 600` on both, then `sudo chown 10001:10001 secrets/github-app.pem`: the bot runs
+as UID 10001 in its container and must be able to read the key. Docker Desktop on the Mac hides this; Linux
+doesn't. In the prod `.env`:
 - `TELEGRAM_BOT_TOKEN`: the prod token
 - `PUBLIC_HOST` and `PUBLIC_URL`
 - `TELEGRAM_WEBHOOK_SECRET` and `GITHUB_WEBHOOK_SECRET`, each from `openssl rand -hex 32`
@@ -68,10 +70,21 @@ The App's Advanced tab shows each delivery and its response code: 204 is good, 4
 posts to smee.
 
 ## Deploy
-Only what's pushed to `main` is deployed:
+The server never builds. Every push to `main` that touches `bot/` runs `.github/workflows/bot-image.yml`:
+1. It runs the bot's tests.
+2. It builds the image for amd64 and arm64.
+3. It pushes `ghcr.io/thegamer1907/gopal-bot:main` and `:sha-<commit>`.
+
+After that workflow is green:
 ```sh
-make prod-deploy HOST=ubuntu@<ip>   # git pull + rebuild + restart, then shows the containers
+make prod-deploy HOST=gopal-prod    # git pull (compose/Caddy files) + pull the image + restart
 ```
+**Roll back:** on the server, `BOT_TAG=sha-<older commit> make prod-up`. Leave `BOT_TAG` unset to follow `main`
+again.
+
+**First publish only:** GHCR packages start private. On github.com → your profile → Packages → `gopal-bot` →
+Package settings, set the visibility to **Public** (the image holds no secrets), so the server can pull without
+logging in.
 The bot's migrations run on start, and additive changes need nothing else. A restart loses nothing:
 - Telegram keeps undelivered updates for 24 h and retries.
 - The inbox dedupes repeats.
