@@ -100,7 +100,7 @@ the polite client message + admin alert.
 **Tests:** every admin command role-gated; pause blocks outbox GitHub effects but not Telegram;
 budget math; timers fire once (dedupe key).
 
-## M8 — Deploy ✅ live 2026-12-01 (Oracle Always Free E2.1.Micro, https://161-153-93-51.sslip.io, @gopal_v2_assistant_bot; see OPERATIONS.md)
+## M8 — Deploy ✅ live 2026-12-01 (Oracle Always Free Ampere A1, https://129-146-163-174.sslip.io, @gopal_v2_assistant_bot; see OPERATIONS.md)
 **Done:** the webhook server (`internal/webhook`, `/tg/<derived path>`, `/gh`, `/healthz`), `TELEGRAM_MODE` and
 `setWebhook` on start, the prod compose override (Caddy, health check, daily backup), the make targets and
 `docs/OPERATIONS.md`. Tests: signatures good/bad/missing, config validation, `setWebhook`, and the webhook path into

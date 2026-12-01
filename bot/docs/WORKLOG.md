@@ -4,6 +4,20 @@ Newest entry on top. Each entry covers what was done, any decisions, what was ve
 
 ---
 
+## 2026-12-01 (night) — Prod moved to an Ampere A1 VM
+- **New server:** A1 capacity freed up, so prod now runs on **VM.Standard.A1.Flex** (aarch64, 1 OCPU, 6 GB, no
+  swap) at **129.146.163.174** → `https://129-146-163-174.sslip.io`. `ssh gopal-prod` now points there. Harshit
+  deleted the E2.1.Micro VM (161.153.93.51) before the switch; its database was empty, so nothing was copied.
+- **Setup:** the runbook's steps, all in one pass: Docker, the 80/443 rule before the REJECT, rpcbind off, the
+  repo, `secrets/` at 711 with the key owned by 10001, and an empty `.env` that Harshit filled in himself, keeping
+  both webhook secrets.
+- **Start-up:** `make prod-up` pulled CI's **arm64** image automatically. Caddy got the certificate (this time
+  with the tls-alpn-01 challenge), and the bot moved the Telegram webhook to the new host (nothing was pending).
+- **Verified:** Harshit's test message (`POST /tg/…` → 200, then the agent replied); the GitHub App URL updated
+  and a redelivery returned 204 on both sides; `/healthz` ok from the Mac.
+
+---
+
 ## 2026-12-01 (evening) — M8 live on Oracle Cloud
 **Server:** Oracle Always Free **VM.Standard.E2.1.Micro** (x86, 1 GB RAM plus 2 GB swap, Ubuntu 24.04), because
 A1 was out of capacity (Harshit may move to A1 later; the image is multi-arch).

@@ -43,7 +43,7 @@ sudo apt-get install -y iptables-persistent
 n=$(sudo iptables -L INPUT --line-numbers -n | awk '$2=="REJECT"{print $1; exit}')
 sudo iptables -I INPUT "$n" -p tcp -m multiport --dports 80,443 -m state --state NEW -j ACCEPT
 sudo netfilter-persistent save
-# E2.1.Micro (1 GB RAM): add 2 GB swap so the Go build fits.
+# Only on E2.1.Micro (1 GB RAM): 2 GB swap as headroom. A1 needs none, and nothing is built on the server (CI does it).
 sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 git clone https://github.com/thegamer1907/gopal-v2.git ~/gopal-v2
