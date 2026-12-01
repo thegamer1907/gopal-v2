@@ -6,6 +6,18 @@ reads the top entry first.
 
 ---
 
+## 2026-12-01 — Update prompt on launch (issue #6)
+**Did:** `components/UpdatePrompt.tsx` (in `App.tsx`) runs `CheckForUpdate` once on launch and shows a dialog
+(version, notes, Download & Install, Remind me later) only when a newer release exists. Shared logic is in
+`lib/updatePrompt.ts` (`makeLaunchCheck`, `runInstall`, with tests), and Settings → Updates now uses `runInstall` too.
+Demo `e2e/demos/issue-6.mjs` fakes a newer release, and `e2e/demo.mjs` gained an optional per-screen `cleanup(page)`.
+Docs: FEATURES, DECISIONS, UI. DATA_MODEL unchanged (no schema change). Vitest, the frontend build and Go tests
+pass. Not run in the live app (CI demo).
+**Next steps:** check the CI demo shot. After the next release, Harshit checks the prompt against a real newer
+release on Windows.
+
+---
+
 ## 2026-11-30 (end of day) — Where things stand
 **App:** v0.15.2 is released. It's the red outline on an Add Order row when Rate < Final Rate (issue #4, PR #5),
 built by Claude Code and shipped by gopal-bot on the client's 🚀. The border was checked through the demo

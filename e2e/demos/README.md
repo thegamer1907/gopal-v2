@@ -33,6 +33,11 @@ export const screens = [
 ```
 At most 4 screens. Each `show` gets a fresh copy of its route and must finish within 30 s.
 
+Every screen and regression script shares **one page**. If `show` leaves something behind that `open` won't reset
+(a faked Go binding, a reload, an app-level dialog), export `async cleanup(page)` on the screen too. It runs after
+the screenshot, whether `show` passed or not, and its errors are ignored. `issue-6.mjs` is the example: it fakes a
+newer release for the launch update prompt, and its cleanup removes the fake and reloads.
+
 ## Rules
 - **Use the seed data's names** (`internal/seed/seed.go`): customers "Agarwal General Store", "Bansal Kirana Store",
   "Chaudhary Provisions", "Dixit Super Mart", "Saini Stores"; companies "Sharma Traders", "Gupta Foods Pvt Ltd",

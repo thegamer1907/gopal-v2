@@ -14,6 +14,7 @@ import {
 } from '../../wailsjs/go/main/App';
 import {main, updater} from '../../wailsjs/go/models';
 import {parseIsoDate} from '@/lib/backupStatus';
+import {runInstall} from '@/lib/updatePrompt';
 import {Button} from '@/components/ui/button';
 import {
     Card,
@@ -82,17 +83,11 @@ export function Settings() {
 
     async function installUpdate() {
         if (!updateInfo) return;
-        setUpdateError('');
-        setInstallStatus('Downloading and installing the update — the app will restart automatically…');
-        setInstalling(true);
-        try {
-            await DownloadAndInstallUpdate(updateInfo.downloadUrl, updateInfo.checksumHex);
-        } catch (e: any) {
-            setInstallStatus('');
-            setUpdateError(String(e));
-        } finally {
-            setInstalling(false);
-        }
+        await runInstall(updateInfo, DownloadAndInstallUpdate, {
+            setStatus: setInstallStatus,
+            setError: setUpdateError,
+            setInstalling,
+        });
     }
 
     // Change/reset the backup folder (each also runs a backup check against the new folder),

@@ -1450,3 +1450,20 @@ have to re-litigate.
     `show_full_output` stays off because the repo is public and it prints every tool result.
   - **Model:** `--model opus`.
 - **Issue #6:** its branch was deleted, and the label was removed and re-added so Claude rebuilt it from scratch.
+
+### 2026-12-01 — Update prompt on launch (issue #6)
+- **What:** `components/UpdatePrompt.tsx`, mounted once in `App.tsx`, runs `CheckForUpdate` once per launch. If a
+  newer release exists it opens a controlled `AlertDialog` with the version, release notes, **Download & Install**
+  and **Remind me later**.
+- **Shared logic (`lib/updatePrompt.ts`):** `makeLaunchCheck` runs the check at most once (StrictMode mounts effects
+  twice in dev) and turns up to date, offline and errors into `null`, so nothing is shown. `runInstall` is the
+  Download & Install flow (status line, error handling), now used by both Settings → Updates and the prompt, so
+  they can't drift apart.
+- **Remind me later** only closes the dialog. Nothing is stored (no snooze, no skip-this-version), so the prompt
+  comes back on the next launch, as the client asked. The dialog can't be closed while an install is running.
+- **No Go changes.** `dev` builds never report an update (`updater.isNewer`), so the prompt never appears in
+  `wails dev` or in other CI demos.
+- **Demo:** `e2e/demos/issue-6.mjs` fakes a newer release by pinning `window.go.main.App.CheckForUpdate` in an init
+  script, then reloads. Because every demo shares one page, `e2e/demo.mjs` now runs an optional per-screen
+  `cleanup(page)` after the screenshot. Here it removes the fake and reloads, so the dialog can't block later
+  regression scripts.

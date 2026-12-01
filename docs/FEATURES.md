@@ -11,6 +11,7 @@ spec (what it does, key behaviors). Move items between sections as work progress
 _Shipped (2026-11-26, v0.15.0): **Sales Report** — the Order Report is renamed Sales Report and gets a Company column (before Item) on screen and in the Excel; the two Delivered Orders reports are unchanged. See DECISIONS._
 _Changed (2026-11-27): Sales Report column order — Delivery #, Date, Customer, City, Qty, Item, Pack Size, Rate, Final Amount, Company, GST %, HSN, Delivered? (screen + Excel)._
 _Shipped (2026-11-26, v0.15.0): **Add Purchase Bill: Last Final Rate + history** — a Last Final Rate column (the item's final rate last time it was bought) with an "i" button listing every earlier purchase (date, bill no., final rate, ▲▼ change). Frontend-only. See DECISIONS._
+_Done (2026-12-01, unreleased): **Update prompt on launch** (issue #6) — each launch silently runs the same check as Settings → Updates; if a newer release exists, a dialog shows its version and notes with **Download & Install** (same flow and status line as Settings) and **Remind me later** (just closes; nothing stored, so it shows again next launch). Up to date, offline or an error shows nothing. No periodic re-checks or skip-this-version. Frontend-only. See DECISIONS._
 _Done (2026-11-30, unreleased): **Add Order red border when Rate < Final Rate** — a line whose Rate is below its Final Rate (with markup) gets a red border round the whole row, live as Rate changes, on Add Order and edit order. Warning only; save is not blocked. See DECISIONS._
 _Shipped (2026-11-26, v0.15.0): **Add Order Final Rate + markup** — read-only Final Rate column (latest purchase-bill final rate plus markup %); markup optional per company and per item (item overrides company), editable in the company/item add + edit forms. See DECISIONS._
 _Shipped (2026-10-30, v0.14.0): **Automatic daily database backups** — first boot of each day saves a copy named for the previous day into a `DB backup` folder beside the DB (30 kept); folder changeable in Settings → Backups. See DECISIONS._
@@ -294,8 +295,6 @@ _None._
 - **Dashboard content** — more KPIs / lists beyond the lapsed-customers card.
 - **As-billed snapshots** — optionally store GST%/name on the bill line so historical bills
   don't shift when the master changes.
-- **Auto-check for updates on launch** — a silent background check (today's Check for
-  Updates button is manual-only, deliberately, per the client's ask).
 - **Order number** — whether/how to add one to Sales orders is still open; not needed
   for v1.
 

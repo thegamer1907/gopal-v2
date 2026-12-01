@@ -117,6 +117,18 @@ async function runShow(page, screen) {
     await sleep(300); // let the last change paint
 }
 
+// A screen may export cleanup(page) to undo what show left behind (e.g. a faked binding
+// or an open dialog), since every screen and regression script shares this one page. It
+// runs after the screenshot, whether show passed or not; its own failures are ignored.
+async function runCleanup(page, screen) {
+    if (!screen?.cleanup) return;
+    try {
+        await screen.cleanup(page);
+    } catch (e) {
+        console.log(`cleanup "${screen.name}" failed: ${firstLine(e)}`);
+    }
+}
+
 const firstLine = (e) => String(e?.message || e).split('\n').filter(Boolean)[0];
 
 async function main() {
@@ -139,10 +151,12 @@ async function main() {
     for (let i = 0; i < plan.shots.length; i++) {
         const shot = plan.shots[i];
         let ok = true;
+        let screen = null;
         try {
             await open(page, shot.route);
             if (shot.script) {
-                await runShow(page, (await screensOf(shot.script))[shot.index]);
+                screen = (await screensOf(shot.script))[shot.index];
+                await runShow(page, screen);
             } else {
                 const picked = {};
                 for (const step of shot.steps) {
@@ -162,6 +176,7 @@ async function main() {
         const name = shot.route.replace(/\//g, '-').replace(/^-|-$/g, '') || 'dashboard';
         const file = `${LABEL}/${String(i + 1).padStart(2, '0')}-${name}.png`;
         await page.screenshot({path: join(OUT, file), fullPage: true});
+        await runCleanup(page, screen);
         shots.push({route: shot.route, file, ok});
         console.log(`${LABEL}: shot "${shot.title}" → ${file}${ok ? '' : ' (stopped early)'}`);
     }
@@ -186,6 +201,7 @@ async function main() {
                     await mkdir(join(OUT, 'regression-failures'), {recursive: true});
                     await page.screenshot({path: shot, fullPage: true});
                 }
+                await runCleanup(page, screen);
             }
         }
     }
