@@ -1432,3 +1432,21 @@ have to re-litigate.
   a second after the issue was created, so Claude was started twice. The bot now creates the issue with both
   labels in one call. `claude.yml` also gives label runs their own per-issue group where the newest wins, while
   comment runs still queue and are never cancelled.
+
+### 2026-12-01 — Claude Code: a PR is always opened, checks run with `npm --prefix`, Opus model
+- **Problem (issue #6):** Claude pushed `claude/issue-6-…` and posted a "Create PR" link without opening a PR. The
+  action's built-in prompt says to post a link, and our rule 2 says `gh pr create`, so Claude follows one or the
+  other from run to run. In the same run, 5 commands were blocked and Claude never ran `npm test` or the build. Our
+  rule 4 said `cd frontend && npm test`, which the `Bash(npm test:*)` allowlist doesn't match.
+- **Decision (`claude.yml`):**
+  - **Rule 2:** now names the action's link instruction and tells Claude to ignore it.
+  - **Rule 4:** lists the four checks as single commands from the repo root
+    (`npm --prefix frontend test`, `npm --prefix frontend run build`, `go vet …`, `go test …`), and those forms are
+    on the allowlist.
+  - **Fallback step:** if a label run pushed a branch with commits but no PR, the workflow opens the PR
+    (`Closes #N`) and comments `@claude` asking Claude to run the checks and write the full body. That comment
+    starts one comment run, which never reaches this step, so it can't loop.
+  - **Blocked-command log:** a step prints the commands the allowlist blocked, read from the run's execution file.
+    `show_full_output` stays off because the repo is public and it prints every tool result.
+  - **Model:** `--model opus`.
+- **Issue #6:** its branch was deleted, and the label was removed and re-added so Claude rebuilt it from scratch.

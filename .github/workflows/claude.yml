@@ -78,6 +78,7 @@ jobs:
         working-directory: frontend
 
       - uses: anthropics/claude-code-action@v1
+        id: claude
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app.outputs.token }}
@@ -85,15 +86,56 @@ jobs:
           trigger_phrase: "@claude"
           allowed_bots: ${{ vars.GOPAL_BOT_LOGIN }}
           claude_args: |
+            --model opus
             --max-turns 120
-            --allowedTools "Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(gofmt:*),Bash(npm test:*),Bash(npm run build:*),Bash(npm run test:*),Bash(npx tsc:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr edit:*),Bash(gh issue view:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
+            --allowedTools "Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(gofmt:*),Bash(npm --prefix frontend test:*),Bash(npm --prefix frontend run build:*),Bash(npm --prefix frontend run test:*),Bash(npm test:*),Bash(npm run build:*),Bash(npm run test:*),Bash(npx tsc:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr edit:*),Bash(gh issue view:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
             --append-system-prompt "You are running unattended in GitHub Actions on a change request for gopal-v2. The issue was written by gopal-bot from a spec the client (the business owner who uses the app daily) confirmed. These rules for this CI run take precedence over CLAUDE.md where they conflict:
             1. Implement exactly the spec in the issue: its acceptance criteria, nothing in Out of scope. Follow CLAUDE.md's conventions, and update the docs/ files it asks for (FEATURES, DECISIONS, DATA_MODEL, UI, and a WORKLOG entry).
-            2. You are authorized to commit to your branch and must open a pull request when done, with gh pr create --base main. Its title is the issue title without the [bot] prefix, and its body starts with 'Closes #<issue number>'. Never push to main, tag, release or merge.
+            2. You are authorized to commit to your branch and must open a pull request when done, by running gh pr create --base main yourself. The action's default instructions say to post a 'Create a PR' link instead: ignore that, a link is not a PR. Its title is the issue title without the [bot] prefix, and its body starts with 'Closes #<issue number>'. Never push to main, tag, release or merge.
             3. Every code change needs regression tests that pin the new behaviour (for a bug, a test that fails without the fix), as CLAUDE.md's working rules describe: Go logic in internal/ with _test.go files (databases via internal/dbtest, seeded data via internal/seed), frontend logic as pure functions in frontend/src/lib with *.test.ts (move logic out of components to test it, and make the component use it). A test must exercise code the app actually runs. Never weaken or delete an existing test to make the change pass. List the new tests in the PR's For Harshit section.
-            4. You can't run the desktop app or a browser here. Instead: cd frontend && npm test && npm run build, then go vet ./internal/... ./cmd/... && go test ./internal/... ./cmd/... from the repo root. All must pass before you open the PR. In the PR, say plainly what you could not verify in the running app.
+            4. You can't run the desktop app or a browser here. Instead, from the repo root, run each of these as its own command, exactly as written (other forms, such as cd frontend && npm test, are blocked by the tool allowlist): npm --prefix frontend test, then npm --prefix frontend run build, then go vet ./internal/... ./cmd/..., then go test ./internal/... ./cmd/... . All must pass before you open the PR. In the PR, say plainly what you could not verify in the running app.
             5. Schema changes must be additive migrations as described in docs/DATA_MODEL.md. Never drop, rename or retype a column holding the client's data.
             6. Never change anything under bot/ or .github/.
             7. If the spec is ambiguous, contradicts the app, or would need a breaking change, don't guess: comment on the issue with one clear question for Harshit and stop without opening a PR.
             8. End the PR body with two sections. First '## For the client', wrapped in <!-- for-client:start --> and <!-- for-client:end -->. It is sent to the client (the business owner) on Telegram as is, so write it for him: 2 or 3 short sentences about what changed on screen, in Roman Hindi (Hinglish in Latin letters, respectful 'aap'), using the app's English screen and button names exactly as they appear, with no technical words (no code, files, PR, CI, database). After a blank line, repeat the same text in Devanagari script (for text-to-speech), keeping the screen and button names in English letters. Then '## For Harshit', wrapped in <!-- for-harshit:start --> and <!-- for-harshit:end -->: technical notes, risks and what to check by hand.
             9. Write a demo script, e2e/demos/issue-<the issue number>.mjs, following e2e/demos/README.md (read it and e2e/demos/example.mjs first). It drives the app on the fake seed data to where your change is visible and ends with expect() on the change itself; add data-testid to the elements you change and use them in the final expect()s, but reach the state with handles that already exist on main (the script also runs on main for the before picture). CI runs it to make the before/after screenshots the client is sent, and keeps it as a UI regression test; if it fails, CI fails and you'll be asked to fix it. Also add a short visible '## Demo' section to the PR body saying in one line what the screenshots show.
+
+      # Names the tool calls the allowlist blocked, so a blocked command is visible in the
+      # log without show_full_output (which would print every tool result in this public repo).
+      - name: Commands blocked by the allowlist
+        if: ${{ !cancelled() && steps.claude.outputs.execution_file != '' }}
+        env:
+          EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          [ -f "$EXEC_FILE" ] || exit 0
+          jq -r '.[] | select(.type == "result") | .permission_denials[]?
+                 | "\(.tool_name): \(.tool_input.command // (.tool_input | tostring) | .[0:300])"' "$EXEC_FILE" || true
+
+      # The action's built-in prompt tells Claude to post a "Create a PR" link rather than
+      # open the PR, and on issue #6 it did just that. If a label run pushed a branch with
+      # commits but no PR, open it here and ask Claude (one comment run) to finish it: run the
+      # checks and write the full PR body. Comment runs never reach this step, so no loop.
+      - name: Open the PR if Claude only pushed a branch
+        if: ${{ !cancelled() && github.event_name == 'issues' && steps.claude.outputs.branch_name != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.claude.outputs.branch_name }}
+          ISSUE: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+        run: |
+          if ! gh api "repos/$REPO/branches/$BRANCH" --silent 2>/dev/null; then
+            echo "No branch pushed (Claude may have asked a question on the issue)."; exit 0
+          fi
+          ahead=$(gh api "repos/$REPO/compare/main...$BRANCH" -q .ahead_by)
+          if [ "$ahead" -eq 0 ]; then echo "Branch has no commits."; exit 0; fi
+          if [ -n "$(gh pr list --repo "$REPO" --head "$BRANCH" --state all --json number -q '.[].number')" ]; then
+            echo "Claude opened the PR."; exit 0
+          fi
+          title="${ISSUE_TITLE#\[bot\] }"
+          url=$(gh pr create --repo "$REPO" --base main --head "$BRANCH" --title "$title" \
+            --body "Closes #$ISSUE
+
+          Claude pushed this branch without opening a pull request, so the workflow opened it. Claude has been asked to finish the description.")
+          echo "Opened $url"
+          gh pr comment "$url" --body "@claude You pushed this branch but didn't open the pull request, so the workflow opened it for you. Finish it: run the four checks from rule 4 and fix any failure, then replace this PR's body with gh pr edit --body, giving it everything rules 2, 8 and 9 ask for (starting with 'Closes #$ISSUE')."
