@@ -78,7 +78,7 @@ func (r *Runner) createIssue(ctx context.Context, it store.OutboxItem) outcome {
 			onDone: func(q *store.Q) error {
 				return r.notifyAdmin(ctx, q, fmt.Sprintf("req:%d:issue:manual", req.ID),
 					fmt.Sprintf("⚠️ GitHub isn't configured (GITHUB_APP_ID), so no issue was created for request #%d. The spec:\n\n%s\n\n%s",
-						req.ID, "[bot] "+spec.Title, body))
+						req.ID, "[bot] "+spec.Title(), body))
 			},
 		}
 	}
@@ -101,7 +101,7 @@ func (r *Runner) createIssue(ctx context.Context, it store.OutboxItem) outcome {
 	if !found {
 		// Both labels in the one create call: adding ready-for-claude a second later made
 		// GitHub log (and send) it twice, starting Claude twice (issues #1 and #4).
-		if is, err = r.GitHub.CreateIssue(ctx, "[bot] "+spec.Title, body, []string{labelFromClient.Name, labelReady.Name}); err != nil {
+		if is, err = r.GitHub.CreateIssue(ctx, "[bot] "+spec.Title(), body, []string{labelFromClient.Name, labelReady.Name}); err != nil {
 			return fail(fmt.Errorf("create issue: %w", err))
 		}
 	}
@@ -128,31 +128,44 @@ func (r *Runner) createIssue(ctx context.Context, it store.OutboxItem) outcome {
 }
 
 // IssueBody renders the English spec (DESIGN §8.4). Photos are described, never
-// uploaded: the repository is public.
+// uploaded: the repository is public. A one-change request keeps the original layout;
+// a bundle gets one numbered section per change, all to be built in the same PR.
 func IssueBody(id int64, version int, from string, s lifecycle.Spec) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Request #%d (from %s via gopal-bot, spec v%d)\n\n", id, from, version)
-	if s.Problem != "" {
-		fmt.Fprintf(&b, "**Problem:** %s\n\n", s.Problem)
-	}
-	fmt.Fprintf(&b, "**What it should do:** %s\n\n", s.DesiredBehavior)
-	b.WriteString("### Acceptance criteria\n")
-	for _, c := range s.AcceptanceCriteria {
-		fmt.Fprintf(&b, "- [ ] %s\n", c)
-	}
-	if len(s.OutOfScope) > 0 {
-		b.WriteString("\n### Out of scope\n")
-		for _, c := range s.OutOfScope {
-			fmt.Fprintf(&b, "- %s\n", c)
+	if len(s.Changes) == 1 {
+		writeChange(&b, "###", from, s.Changes[0])
+	} else {
+		fmt.Fprintf(&b, "This request bundles %d changes. Build all of them in this one pull request, with one demo script that shows each of them.\n", len(s.Changes))
+		for i, c := range s.Changes {
+			fmt.Fprintf(&b, "\n### Change %d: %s\n\n", i+1, c.Title)
+			writeChange(&b, "####", from, c)
 		}
-	}
-	if len(s.ClientQuotes) > 0 {
-		fmt.Fprintf(&b, "\n### %s's words (as received; voice notes are speech-to-text and may contain mistakes)\n", strings.ToUpper(from[:1])+from[1:])
-		b.WriteString("> " + strings.Join(s.ClientQuotes, "\n>\n> ") + "\n")
-	}
-	if s.PhotoNotes != "" {
-		fmt.Fprintf(&b, "\n### From the photos sent (described in words; photos aren't uploaded because this repo is public)\n%s\n", s.PhotoNotes)
 	}
 	fmt.Fprintf(&b, "\n%sspec=%d -->\n", issueMarker(id), version)
 	return b.String()
+}
+
+func writeChange(b *strings.Builder, h, from string, c lifecycle.Change) {
+	if c.Problem != "" {
+		fmt.Fprintf(b, "**Problem:** %s\n\n", c.Problem)
+	}
+	fmt.Fprintf(b, "**What it should do:** %s\n\n", c.DesiredBehavior)
+	fmt.Fprintf(b, "%s Acceptance criteria\n", h)
+	for _, x := range c.AcceptanceCriteria {
+		fmt.Fprintf(b, "- [ ] %s\n", x)
+	}
+	if len(c.OutOfScope) > 0 {
+		fmt.Fprintf(b, "\n%s Out of scope\n", h)
+		for _, x := range c.OutOfScope {
+			fmt.Fprintf(b, "- %s\n", x)
+		}
+	}
+	if len(c.ClientQuotes) > 0 {
+		fmt.Fprintf(b, "\n%s %s's words (as received; voice notes are speech-to-text and may contain mistakes)\n", h, strings.ToUpper(from[:1])+from[1:])
+		b.WriteString("> " + strings.Join(c.ClientQuotes, "\n>\n> ") + "\n")
+	}
+	if c.PhotoNotes != "" {
+		fmt.Fprintf(b, "\n%s From the photos sent (described in words; photos aren't uploaded because this repo is public)\n%s\n", h, c.PhotoNotes)
+	}
 }

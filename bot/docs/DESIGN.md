@@ -223,8 +223,9 @@ photo_notes`), `propose_spec_for_confirmation` (`readback`, `readback_devanagari
 
 | Tool | Input | Effect |
 |---|---|---|
-| `draft_spec` | `{request_id?: int, title, problem, desired_behavior, acceptance_criteria: string[], out_of_scope?: string[], attachment_media_ids?: int[], dad_quotes: string[]}` | creates/updates the draft request (new spec version). No message sent. |
-| `propose_spec_for_confirmation` | `{request_id, readback_roman: string, readback_devanagari: string}` | engine: `draft → spec_pending_ok`; sends read-back (voice if input was voice) + buttons |
+| `draft_spec` | `{change_number: int, title, problem, desired_behavior, acceptance_criteria: string[], out_of_scope: string[], client_quotes: string[], photo_notes}` | **Bundled 2026-12-01 (§7.4):** `change_number` 0 adds a change to the user's open request (creating it if needed), n replaces change n. A new spec version; no message sent. |
+| `remove_change` | `{change_number: int}` | takes one change out of the open request (not the last one: that's `cancel_request`) |
+| `propose_spec_for_confirmation` | `{request_id, readback_roman: string, readback_devanagari: string}` | engine: `draft → spec_pending_ok`; sends the read-back of all changes (voice if input was voice) + buttons ✅ / ➕ / ✏️ / ❌ (§7.4) |
 | `request_changes` | `{request_id, instruction_en: string, dad_quotes: string[]}` | engine: `demo_sent → building`; posts `@claude <instruction>` on the PR |
 | `propose_ship` | `{request_id}` | engine re-sends the ship button if it's still valid (normally the button arrives with the demo) |
 | `cancel_request` | `{request_id, reason_en}` | sends a confirm button; cancellation happens only on tap |
@@ -255,7 +256,8 @@ Admin-only slash commands (parsed in code, not by the model): `/status`, `/pause
    Devanagari (numbers spelled out where natural). To admin: concise English.
 3. What you can do: explain how to use the app (always search docs before answering; say "pata nahi"
    rather than guess); collect change requests; you **cannot** promise timelines or change data in his app.
-4. Spec discipline: one request = one coherent change. Ask at most 2 clarifying questions at a time.
+4. Spec discipline: a request bundles up to 5 changes, collected until the user taps ✅ (§7.4). Ask at most 2
+   clarifying questions at a time, about the newest change.
    Spec is English, with Dad's own words quoted. Acceptance criteria must be observable in the UI.
    If a request needs a DB schema change, say Harshit will review it.
 5. Confirmation: never treat "haan/ok/theek hai" in text or voice as approval — approvals happen only
@@ -312,7 +314,8 @@ spec_versions(id PK, request_id FK, version INT, spec JSON, readback_roman, read
               created_at, UNIQUE(request_id, version))
 
 confirmations(token PK,                -- random 16 bytes, base64url → fits callback_data
-              request_id FK, kind CHECK(kind IN('spec_ok','spec_change','ship_ok','ship_change','cancel_ok','cancel_no')),
+              request_id FK, kind CHECK(kind IN('spec_ok','spec_more','spec_change','ship_ok','ship_change','cancel_ok','cancel_no')),
+                                       -- spec_more added by migration 13 (table rebuilt, rows copied)
               bound_to,                -- spec version or head SHA
               tg_message_id, expires_at, used_at NULL, used_by NULL)
 
@@ -351,7 +354,7 @@ in the build slot as `released`, a stand-in until M6 ships for real), `/cancel <
 |---|---|---|---|---|---|
 | T1 | — / `draft` | agent `draft_spec` | sender is client/admin; ≤1 draft per user | `draft` | new `spec_versions` row |
 | T2 | `draft` | agent `propose_spec_for_confirmation` | spec has title, behavior, ≥1 acceptance criterion; not paused for intake | `spec_pending_ok` | read-back text (+voice) + buttons [✅ Haan, yahi banao] [✏️ Badlav] [❌ Rehne do]; tokens bound to spec version |
-| T3 | `spec_pending_ok` | tap `spec_change` **or** agent `draft_spec` (new version) | — | `draft` | invalidate open tokens |
+| T3 | `spec_pending_ok` | tap `spec_change` / `spec_more` (➕) **or** agent `draft_spec` / `remove_change` (new version) | — | `draft` | invalidate open tokens |
 | T4 | `spec_pending_ok` | tap `spec_ok` | token valid, unused, unexpired (7 d), bound version == current, tapper is client or admin | `building` (or `queued` if another request is active) | outbox: create issue (idempotent by `req:<id>:issue`), attach images, add label `ready-for-claude`; tell Dad "Kaam shuru ho gaya" |
 | T5 | `queued` | active request reaches `released`/`cancelled` | FIFO head | `building` | same as T4 effects |
 | T6 | `building` | `pull_request.opened` | PR author is the Claude app/our app; head ref `claude/*`; body contains `Closes #<our issue>` | `building` (record `pr_number`, `head_sha`) | — |
@@ -373,6 +376,29 @@ in the build slot as `released`, a stand-in until M6 ships for real), `/cancel <
 
 Any event not in this table for the current state is **logged and ignored** (e.g. a late
 `workflow_run` for an old SHA). All transitions write an `events` row.
+
+### 7.4 Bundled requests (built 2026-12-01)
+Every new request costs a Claude run, a CI run and a demo, and each conversation starts cold. So one request now
+collects changes until the user says to build.
+- **Collecting:** the spec is `{changes: [Change…]}`, numbered from 1. `draft_spec` with `change_number` 0 adds a
+  change and n replaces change n. `remove_change` drops one. The bot holds the list, so the model never rewrites
+  earlier changes. Specs stored before this read as a one-change spec (`lifecycle.ParseSpec`).
+- **Read-back after each change:** once the newest change is clear, the agent proposes. The read-back lists every
+  change, and the lead-in asks "Aur kuch badalna hai, ya ab banana shuru karun?". The buttons are:
+  - client: [✅ Bas, ab banao] [➕ Aur kuch hai] / [✏️ Badlav] [❌ Rehne do]
+  - admin: [✅ Build it now] [➕ Add more] / [✏️ Change] [❌ Drop]
+
+  ➕ (`spec_more`) goes back to `draft` like ✏️, and the bot replies "Boliye, aur kya badalna hai?". Sending the
+  next wish without tapping works too.
+- **Only ✅ starts the build.** The whole bundle becomes one issue (one numbered section per change), one PR, one
+  demo and one 🚀.
+- **Limit:** `lifecycle.MaxChanges` = 5, enforced in `Draft`. A full request's read-back has no ➕, and the
+  agent says the next wishes go in the next round.
+- **Duplicates:** re-adding an identical change (a retried turn) is a no-op. Adding one with an existing title is
+  refused with "use change_number n".
+- **A new wish during a build** starts a new request, which collects changes the same way and queues behind the
+  current one (T4/T5 unchanged).
+- **Title:** the request and issue are titled "<first change> (+N more)".
 
 ### 7.3 Never (enforced in code, not prompt)
 - Never create an issue without a `spec_ok` tap bound to the current spec version.
@@ -450,6 +476,9 @@ becomes the issue's "From the photos sent" section. The photos themselves reach 
 "request started" note). The upload options (`gh --attach`, an orphan branch, a PAT) are therefore moot.
 
 ### 8.4 Issue body template (English spec) — built (`runner.IssueBody`, golden-tested)
+A one-change request uses the layout below. A bundle (§7.4) starts with "This request bundles N changes. Build all
+of them in this one pull request, with one demo script that shows each of them." Then each change gets a
+`### Change n: <title>` section, with the same parts as `####` headings.
 ```
 ## Request #12 (from the client via gopal-bot, spec v3)
 

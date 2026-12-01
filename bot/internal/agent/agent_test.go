@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -459,5 +460,24 @@ func TestVoiceModeRequiresDevanagariForClient(t *testing.T) {
 	ta.ReplyMode = "voice"
 	if res, err = newAgent(t, llm).Respond(context.Background(), ta); err != nil || res.Iterations != 1 {
 		t.Fatalf("admin voice: %+v %v", res, err)
+	}
+}
+
+// Bundled requests: every request tool offered to the model is routed to RequestTools,
+// and draft_spec makes the model say which change it means.
+func TestRequestToolsRoutedAndDraftNeedsChangeNumber(t *testing.T) {
+	names := map[string]bool{}
+	for _, d := range requestToolDefs() {
+		tool := d.OfTool
+		names[tool.Name] = true
+		if !IsRequestTool(tool.Name) {
+			t.Errorf("%s is offered but not routed to RequestTools", tool.Name)
+		}
+		if tool.Name == "draft_spec" && !slices.Contains(tool.InputSchema.Required, "change_number") {
+			t.Errorf("draft_spec doesn't require change_number: %v", tool.InputSchema.Required)
+		}
+	}
+	if !names["remove_change"] {
+		t.Error("remove_change isn't offered")
 	}
 }

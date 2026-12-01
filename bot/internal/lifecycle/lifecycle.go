@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,8 +23,13 @@ import (
 	"github.com/thegamer1907/gopal-v2/bot/internal/store"
 )
 
-// Spec is what gets built: an English spec with the client's own words.
-type Spec struct {
+// MaxChanges is how many changes one request may bundle. Each request is one Claude
+// run, one PR, one demo and one 🚀, so a bundle saves runs, but a bigger one makes a
+// longer run and a longer demo for the client to check.
+const MaxChanges = 5
+
+// Change is one change in a request: an English spec with the client's own words.
+type Change struct {
 	Title              string   `json:"title"`
 	Problem            string   `json:"problem"`
 	DesiredBehavior    string   `json:"desired_behavior"`
@@ -33,7 +39,13 @@ type Spec struct {
 	PhotoNotes         string   `json:"photo_notes"` // photos described in words; never uploaded (public repo)
 }
 
-func (s Spec) normalized() Spec {
+// Spec is what gets built: the changes collected in one request, numbered from 1 in
+// order. They're read back together after each one is clear, and built together after ✅.
+type Spec struct {
+	Changes []Change `json:"changes"`
+}
+
+func (c Change) normalized() Change {
 	clean := func(xs []string) []string {
 		var out []string
 		for _, x := range xs {
@@ -43,33 +55,66 @@ func (s Spec) normalized() Spec {
 		}
 		return out
 	}
-	s.Title = strings.TrimSpace(s.Title)
-	s.Problem = strings.TrimSpace(s.Problem)
-	s.DesiredBehavior = strings.TrimSpace(s.DesiredBehavior)
-	s.PhotoNotes = strings.TrimSpace(s.PhotoNotes)
-	s.AcceptanceCriteria, s.OutOfScope, s.ClientQuotes = clean(s.AcceptanceCriteria), clean(s.OutOfScope), clean(s.ClientQuotes)
-	return s
+	c.Title = strings.TrimSpace(c.Title)
+	c.Problem = strings.TrimSpace(c.Problem)
+	c.DesiredBehavior = strings.TrimSpace(c.DesiredBehavior)
+	c.PhotoNotes = strings.TrimSpace(c.PhotoNotes)
+	c.AcceptanceCriteria, c.OutOfScope, c.ClientQuotes = clean(c.AcceptanceCriteria), clean(c.OutOfScope), clean(c.ClientQuotes)
+	return c
+}
+
+// Title names the request (and its GitHub issue): the first change's title, plus how
+// many more there are.
+func (s Spec) Title() string {
+	switch len(s.Changes) {
+	case 0:
+		return ""
+	case 1:
+		return s.Changes[0].Title
+	default:
+		return fmt.Sprintf("%s (+%d more)", s.Changes[0].Title, len(s.Changes)-1)
+	}
 }
 
 // Missing lists what a spec needs before it can be read back for confirmation (T2).
+// With several changes, each gap names its change ("change 2: desired_behavior").
 func (s Spec) Missing() []string {
+	if len(s.Changes) == 0 {
+		return []string{"at least one change"}
+	}
 	var m []string
-	if s.Title == "" {
-		m = append(m, "title")
-	}
-	if s.DesiredBehavior == "" {
-		m = append(m, "desired_behavior")
-	}
-	if len(s.AcceptanceCriteria) == 0 {
-		m = append(m, "at least one acceptance criterion")
+	for i, c := range s.Changes {
+		prefix := ""
+		if len(s.Changes) > 1 {
+			prefix = fmt.Sprintf("change %d: ", i+1)
+		}
+		if c.Title == "" {
+			m = append(m, prefix+"title")
+		}
+		if c.DesiredBehavior == "" {
+			m = append(m, prefix+"desired_behavior")
+		}
+		if len(c.AcceptanceCriteria) == 0 {
+			m = append(m, prefix+"at least one acceptance criterion")
+		}
 	}
 	return m
 }
 
+// ParseSpec reads a stored spec. Specs saved before bundling (2026-12-01) were a
+// single change at the top level; they read as a one-change spec.
 func ParseSpec(js string) (Spec, error) {
-	var s Spec
-	err := json.Unmarshal([]byte(js), &s)
-	return s, err
+	var raw struct {
+		Changes []Change `json:"changes"`
+		Change
+	}
+	if err := json.Unmarshal([]byte(js), &raw); err != nil {
+		return Spec{}, err
+	}
+	if len(raw.Changes) == 0 && (raw.Title != "" || raw.DesiredBehavior != "") {
+		raw.Changes = []Change{raw.Change}
+	}
+	return Spec{Changes: raw.Changes}, nil
 }
 
 // Rejection is a guard that refused a transition; Reason is safe to show the model
@@ -100,66 +145,134 @@ func (e Engine) now() time.Time {
 	return time.Now()
 }
 
-// Draft is T1 (and T3 via a new version): create or update the user's open request.
+// Draft is T1 (and T3 via a new version): add a change to the user's open request
+// (number 0; a new request if there's none) or replace change number n (from 1).
 // An unchanged spec doesn't make a new version (so a retried agent turn is harmless).
 // A request awaiting the ✅ tap goes back to draft, and its buttons stop working.
-func (e Engine) Draft(ctx context.Context, q *store.Q, userID int64, actor string, s Spec) (req store.Request, created bool, err error) {
-	s = s.normalized()
-	if s.Title == "" {
+func (e Engine) Draft(ctx context.Context, q *store.Q, userID int64, actor string, number int, c Change) (req store.Request, created bool, err error) {
+	c = c.normalized()
+	if c.Title == "" {
 		return req, false, reject("title is required")
 	}
-	js, _ := json.Marshal(s)
 	req, ok, err := q.OpenRequestOf(ctx, userID)
 	if err != nil {
 		return req, false, err
 	}
 	if !ok {
-		id, err := q.InsertRequest(ctx, userID, s.Title)
+		if number != 0 {
+			return req, false, reject("there is no open request: add the change with change_number 0")
+		}
+		js, _ := json.Marshal(Spec{Changes: []Change{c}})
+		id, err := q.InsertRequest(ctx, userID, c.Title)
 		if err != nil {
 			return req, false, err
 		}
 		if err := q.AddSpecVersion(ctx, store.SpecVersion{RequestID: id, Version: 1, Spec: string(js)}); err != nil {
 			return req, false, err
 		}
-		if err := q.SetRequestSpec(ctx, id, 1, s.Title); err != nil {
+		if err := q.SetRequestSpec(ctx, id, 1, c.Title); err != nil {
 			return req, false, err
 		}
-		if err := q.AddRequestEvent(ctx, id, actor, "draft", "", "draft", `{"version":1}`); err != nil {
+		if err := q.AddRequestEvent(ctx, id, actor, "draft", "", "draft", `{"version":1,"change":1}`); err != nil {
 			return req, false, err
 		}
 		req, err = q.RequestByID(ctx, id)
 		return req, true, err
 	}
-	cur, err := q.SpecVersionOf(ctx, req.ID, req.SpecVersion)
+	s, err := e.currentSpec(ctx, q, req)
 	if err != nil {
 		return req, false, err
 	}
-	if cur.Spec == string(js) {
-		return req, false, nil
-	}
-	v := req.SpecVersion + 1
-	if err := q.AddSpecVersion(ctx, store.SpecVersion{RequestID: req.ID, Version: v, Spec: string(js)}); err != nil {
-		return req, false, err
-	}
-	if err := q.SetRequestSpec(ctx, req.ID, v, s.Title); err != nil {
-		return req, false, err
-	}
-	if req.State == "spec_pending_ok" {
-		if err := q.UseConfirmations(ctx, req.ID, 0); err != nil {
-			return req, false, err
-		}
-		if err := q.SetRequestState(ctx, req.ID, "draft"); err != nil {
-			return req, false, err
+	if number == 0 {
+		for i, old := range s.Changes {
+			if reflect.DeepEqual(old, c) {
+				return req, false, nil // a retried turn re-adding the same change
+			}
+			if strings.EqualFold(old.Title, c.Title) {
+				return req, false, reject("change %d already has this title: to update it, use change_number %d", i+1, i+1)
+			}
 		}
 	}
-	if err := q.AddRequestEvent(ctx, req.ID, actor, "draft", req.State, "draft", fmt.Sprintf(`{"version":%d}`, v)); err != nil {
-		return req, false, err
+	switch {
+	case number == 0 && len(s.Changes) >= MaxChanges:
+		return req, false, reject("request #%d already has %d changes, the most one request can hold: propose it so it gets built; further wishes become the next request after the ✅", req.ID, MaxChanges)
+	case number == 0:
+		s.Changes = append(s.Changes, c)
+		number = len(s.Changes)
+	case number < 0 || number > len(s.Changes):
+		return req, false, reject("request #%d has changes 1 to %d; use change_number 0 to add a new one", req.ID, len(s.Changes))
+	default:
+		s.Changes[number-1] = c
 	}
-	req, err = q.RequestByID(ctx, req.ID)
+	req, err = e.saveSpec(ctx, q, req, actor, "draft", s, number)
 	return req, false, err
 }
 
-// Buttons is the set of tokens for one read-back (spec_ok, spec_change, cancel_ok).
+// RemoveChange drops change number n from the user's open request (agent remove_change).
+// The last change can't be removed: dropping the whole request is cancel_request.
+func (e Engine) RemoveChange(ctx context.Context, q *store.Q, userID int64, actor string, number int) (store.Request, error) {
+	req, ok, err := q.OpenRequestOf(ctx, userID)
+	if err != nil {
+		return req, err
+	}
+	if !ok {
+		return req, reject("there is no open request")
+	}
+	s, err := e.currentSpec(ctx, q, req)
+	if err != nil {
+		return req, err
+	}
+	if number < 1 || number > len(s.Changes) {
+		return req, reject("request #%d has changes 1 to %d", req.ID, len(s.Changes))
+	}
+	if len(s.Changes) == 1 {
+		return req, reject("that's the only change in request #%d: use cancel_request to drop the request", req.ID)
+	}
+	s.Changes = slices.Delete(s.Changes, number-1, number)
+	return e.saveSpec(ctx, q, req, actor, "remove_change", s, number)
+}
+
+func (e Engine) currentSpec(ctx context.Context, q *store.Q, req store.Request) (Spec, error) {
+	sv, err := q.SpecVersionOf(ctx, req.ID, req.SpecVersion)
+	if err != nil {
+		return Spec{}, err
+	}
+	return ParseSpec(sv.Spec)
+}
+
+// saveSpec stores s as the request's next version, unless it's unchanged.
+func (e Engine) saveSpec(ctx context.Context, q *store.Q, req store.Request, actor, event string, s Spec, number int) (store.Request, error) {
+	js, _ := json.Marshal(s)
+	cur, err := q.SpecVersionOf(ctx, req.ID, req.SpecVersion)
+	if err != nil {
+		return req, err
+	}
+	if cur.Spec == string(js) {
+		return req, nil
+	}
+	v := req.SpecVersion + 1
+	if err := q.AddSpecVersion(ctx, store.SpecVersion{RequestID: req.ID, Version: v, Spec: string(js)}); err != nil {
+		return req, err
+	}
+	if err := q.SetRequestSpec(ctx, req.ID, v, s.Title()); err != nil {
+		return req, err
+	}
+	if req.State == "spec_pending_ok" {
+		if err := q.UseConfirmations(ctx, req.ID, 0); err != nil {
+			return req, err
+		}
+		if err := q.SetRequestState(ctx, req.ID, "draft"); err != nil {
+			return req, err
+		}
+	}
+	if err := q.AddRequestEvent(ctx, req.ID, actor, event, req.State, "draft", fmt.Sprintf(`{"version":%d,"change":%d}`, v, number)); err != nil {
+		return req, err
+	}
+	return q.RequestByID(ctx, req.ID)
+}
+
+// Buttons is the set of tokens for one read-back (spec_ok, spec_more, spec_change,
+// cancel_ok).
 type Buttons map[string]string // kind → token
 
 // Propose is T2: read the current spec back for confirmation. Allowed from draft, and
@@ -172,11 +285,7 @@ func (e Engine) Propose(ctx context.Context, q *store.Q, userID int64, actor, re
 	if !ok {
 		return req, nil, reject("no open request: call draft_spec first")
 	}
-	sv, err := q.SpecVersionOf(ctx, req.ID, req.SpecVersion)
-	if err != nil {
-		return req, nil, err
-	}
-	s, err := ParseSpec(sv.Spec)
+	s, err := e.currentSpec(ctx, q, req)
 	if err != nil {
 		return req, nil, err
 	}
@@ -192,7 +301,12 @@ func (e Engine) Propose(ctx context.Context, q *store.Q, userID int64, actor, re
 	if err := q.UseConfirmations(ctx, req.ID, 0); err != nil {
 		return req, nil, err
 	}
-	btns, err := e.tokens(ctx, q, req.ID, strconv.Itoa(req.SpecVersion), "spec_ok", "spec_change", "cancel_ok")
+	// ➕ (add another change) only while the request has room for one.
+	kinds := []string{"spec_ok", "spec_change", "cancel_ok"}
+	if len(s.Changes) < MaxChanges {
+		kinds = append(kinds, "spec_more")
+	}
+	btns, err := e.tokens(ctx, q, req.ID, strconv.Itoa(req.SpecVersion), kinds...)
 	if err != nil {
 		return req, nil, err
 	}
@@ -246,7 +360,7 @@ func newToken() string {
 
 // TapResult says what a tap did.
 type TapResult struct {
-	Kind    string        // spec_ok | spec_change | cancel_ok | cancel_no
+	Kind    string        // spec_ok | spec_more | spec_change | cancel_ok | cancel_no | ship_ok | ship_change
 	Request store.Request // after the transition
 	From    string        // state before
 	// Start is set when a request entered building (T4 directly, or T5 after a cancel
@@ -275,7 +389,7 @@ func (e Engine) Tap(ctx context.Context, q *store.Q, token string, tapperUserID 
 	}
 	actor := fmt.Sprintf("%s:%d", role, tapperUserID)
 	switch c.Kind {
-	case "spec_ok", "spec_change":
+	case "spec_ok", "spec_more", "spec_change":
 		if req.State != "spec_pending_ok" || c.BoundTo != strconv.Itoa(req.SpecVersion) {
 			return res, ErrStaleButton
 		}
@@ -313,7 +427,7 @@ func (e Engine) Tap(ctx context.Context, q *store.Q, token string, tapperUserID 
 		if busy && active.ID != req.ID {
 			to = "queued"
 		}
-	case "spec_change": // T3
+	case "spec_change", "spec_more": // T3; ➕ means another change is coming
 		to = "draft"
 	case "cancel_ok": // T19
 		to = "cancelled"

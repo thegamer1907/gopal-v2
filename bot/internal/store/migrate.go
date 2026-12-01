@@ -193,6 +193,26 @@ var migrations = []migration{
 		sent_at    INTEGER NOT NULL,
 		UNIQUE (request_id, head_sha)
 	);`},
+	// Bundled requests (2026-12-01): the read-back gets a ➕ "add another change" button,
+	// kind spec_more. SQLite can't change a CHECK in place, so the table is rebuilt with
+	// the same columns and every row copied. Nothing references confirmations, so the
+	// drop is safe with foreign keys on.
+	{13, `CREATE TABLE confirmations_new (
+		token         TEXT PRIMARY KEY,
+		request_id    INTEGER NOT NULL REFERENCES requests(id),
+		kind          TEXT NOT NULL CHECK (kind IN ('spec_ok','spec_more','spec_change','ship_ok','ship_change','cancel_ok','cancel_no')),
+		bound_to      TEXT NOT NULL,
+		tg_chat_id    INTEGER NOT NULL DEFAULT 0,
+		tg_message_id INTEGER NOT NULL DEFAULT 0,
+		expires_at    INTEGER NOT NULL,
+		used_at       INTEGER,
+		used_by       INTEGER
+	);
+	INSERT INTO confirmations_new (token, request_id, kind, bound_to, tg_chat_id, tg_message_id, expires_at, used_at, used_by)
+		SELECT token, request_id, kind, bound_to, tg_chat_id, tg_message_id, expires_at, used_at, used_by FROM confirmations;
+	DROP TABLE confirmations;
+	ALTER TABLE confirmations_new RENAME TO confirmations;
+	CREATE INDEX confirmations_request ON confirmations(request_id);`},
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {

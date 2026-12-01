@@ -250,3 +250,59 @@ func TestMediaRowsAndAnswerable(t *testing.T) {
 		t.Fatal("a too-big file gets a fixed reply, not a turn, so it must not supersede")
 	}
 }
+
+// Migration 13 rebuilds confirmations to allow spec_more. A database at migration 12
+// (the bot as deployed before bundling) must keep every confirmation row, still
+// enforce the kind list, and accept the new kind.
+func TestMigration13KeepsConfirmations(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bot.db")
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := migrations
+	migrations = all[:len(all)-1] // up to 12
+	if migrations[len(migrations)-1].id != 12 {
+		t.Fatalf("expected migration 12 last, got %d", migrations[len(migrations)-1].id)
+	}
+	err = migrate(ctx, db)
+	migrations = all
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO users (tg_user_id, role, name, created_at) VALUES (1, 'client', 'P', 0)`,
+		`INSERT INTO requests (created_by, state, title, created_at, updated_at) VALUES (1, 'spec_pending_ok', 'T', 0, 0)`,
+		`INSERT INTO confirmations (token, request_id, kind, bound_to, tg_chat_id, tg_message_id, expires_at, used_at, used_by)
+		 VALUES ('tokA', 1, 'spec_ok', '1', 5, 6, 1000, NULL, NULL), ('tokB', 1, 'cancel_ok', '1', 5, 6, 1000, 900, 1)`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO confirmations (token, request_id, kind, bound_to, expires_at) VALUES ('x', 1, 'spec_more', '1', 1)`); err == nil {
+		t.Fatal("migration 12 schema should reject spec_more")
+	}
+	db.Close()
+
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	q := s.Q()
+	a, err := q.ConfirmationByToken(ctx, "tokA")
+	if err != nil || a.Kind != "spec_ok" || a.BoundTo != "1" || a.Used || a.ExpiresAt.UnixMilli() != 1000 {
+		t.Fatalf("tokA after migration: %+v %v", a, err)
+	}
+	if b, err := q.ConfirmationByToken(ctx, "tokB"); err != nil || !b.Used || b.Kind != "cancel_ok" {
+		t.Fatalf("tokB after migration: %+v %v", b, err)
+	}
+	if err := q.AddConfirmation(ctx, Confirmation{Token: "tokC", RequestID: 1, Kind: "spec_more", BoundTo: "1", ExpiresAt: time.UnixMilli(2000)}); err != nil {
+		t.Fatalf("spec_more after migration: %v", err)
+	}
+	if err := q.AddConfirmation(ctx, Confirmation{Token: "tokD", RequestID: 1, Kind: "bogus", BoundTo: "1", ExpiresAt: time.UnixMilli(2000)}); err == nil {
+		t.Fatal("kind CHECK lost in the rebuild")
+	}
+}

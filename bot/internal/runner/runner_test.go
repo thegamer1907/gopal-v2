@@ -1112,7 +1112,7 @@ func (f *fakeIssues) AddLabels(_ context.Context, n int64, labels ...string) err
 	return nil
 }
 
-const fullSpec = `{"title":"Bold total row on Sales Report","problem":"Total is hard to see","desired_behavior":"Show the total row in bold",` +
+const fullSpec = `{"change_number":0,"title":"Bold total row on Sales Report","problem":"Total is hard to see","desired_behavior":"Show the total row in bold",` +
 	`"acceptance_criteria":["Sales Report's total row is bold"],"out_of_scope":[],"client_quotes":["total wali line mota karo"],"photo_notes":""}`
 
 func callbackUpdate(id, from int64, chatID, msgID int64, data string) json.RawMessage {
@@ -1263,7 +1263,7 @@ func TestQueueThenDoneStartsNext(t *testing.T) {
 	e.ag.tools = []toolCall{{"draft_spec", strings.Replace(fullSpec, "Bold total row", "Admin tweak", 1)}, {"propose_spec_for_confirmation", `{"readback":"Admin tweak.","readback_devanagari":""}`}}
 	e.tg.batches = [][]json.RawMessage{{update(3, adminID, "private", "please add X")}}
 	e.cycle(r)
-	if e.tg.buttons[1].Rows[0][0].Text != "✅ Build it" {
+	if e.tg.buttons[1].Rows[0][0].Text != "✅ Build it now" {
 		t.Fatalf("admin buttons %+v", e.tg.buttons[1].Rows)
 	}
 	e.tg.batches = [][]json.RawMessage{{callbackUpdate(4, adminID, adminID, 5002, e.buttonData("✅"))}}
@@ -1379,11 +1379,11 @@ func TestVoiceProposalNeedsDevanagariAndIsSpoken(t *testing.T) {
 }
 
 func TestIssueBodyGolden(t *testing.T) {
-	got := IssueBody(12, 3, "the client", lifecycle.Spec{
+	got := IssueBody(12, 3, "the client", lifecycle.Spec{Changes: []lifecycle.Change{{
 		Title: "T", Problem: "Total is hard to read", DesiredBehavior: "Bold total row",
 		AcceptanceCriteria: []string{"Total row is bold", "Other rows unchanged"}, OutOfScope: []string{"PDF export"},
 		ClientQuotes: []string{"total mota karo", "baaki same"}, PhotoNotes: "A paper bill with the total in a box.",
-	})
+	}}})
 	want := `## Request #12 (from the client via gopal-bot, spec v3)
 
 **Problem:** Total is hard to read
@@ -1406,6 +1406,126 @@ func TestIssueBodyGolden(t *testing.T) {
 A paper bill with the total in a box.
 
 <!-- gopal-bot:request=12 spec=3 -->
+`
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Bundled request end to end: read-back → ➕ → a second, unrelated change → read-back
+// of both → ✅ → one issue with both changes.
+func TestBundleMoreTapAddsSecondChange(t *testing.T) {
+	e := newEnv(t)
+	gh := &fakeIssues{}
+	r := e.requestRunner(gh)
+	e.proposeAsClient(r, 1, "total wali line mota karo")
+	if !strings.Contains(e.ag.toolOut[0], "1 of at most 5 changes: 1. Bold total row on Sales Report") ||
+		!strings.Contains(e.ag.toolOut[1], "and ➕ (add another change)") {
+		t.Fatalf("tool results %q", e.ag.toolOut)
+	}
+	rows := e.tg.buttons[0].Rows
+	if len(rows) != 2 || len(rows[0]) != 2 || rows[0][0].Text != "✅ Bas, ab banao" || rows[0][1].Text != "➕ Aur kuch hai" ||
+		rows[1][0].Text != "✏️ Badlav" || rows[1][1].Text != "❌ Rehne do" {
+		t.Fatalf("buttons %+v", rows)
+	}
+
+	// ➕: back to draft, asked what else, the old ✅ stops working.
+	oldOK := e.buttonData("✅")
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, clientID, clientID, 5001, e.buttonData("➕"))}}
+	e.cycle(r)
+	if req, _ := e.s.Q().RequestByID(context.Background(), 1); req.State != "draft" {
+		t.Fatalf("state %s", req.State)
+	}
+	if got := e.sentTo(clientID); got[len(got)-1] != tapReplies["client"]["spec_more"] {
+		t.Fatalf("client got %q", got)
+	}
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(3, clientID, clientID, 5001, oldOK)}}
+	e.cycle(r)
+	if gh.creates != 0 {
+		t.Fatal("stale ✅ created an issue")
+	}
+
+	// The next wish is added as change 2 and both are read back.
+	second := `{"change_number":0,"title":"Wider Item column on Add Order","problem":"","desired_behavior":"Make the Item column wider",` +
+		`"acceptance_criteria":["Long item names fit on Add Order"],"out_of_scope":[],"client_quotes":["item wala column bada karo"],"photo_notes":""}`
+	e.ag.tools = []toolCall{{"draft_spec", second}, {"propose_spec_for_confirmation", `{"readback":"1. Total line bold\n2. Item column chauda","readback_devanagari":""}`}}
+	e.tg.batches = [][]json.RawMessage{{update(4, clientID, "private", "item wala column bada karo")}}
+	e.cycle(r)
+	turn := lastTurn(t, e.ag)
+	if !strings.Contains(turn.RequestsContext, "spec v1, 1 of at most 5 changes:\n  - change 1: {\"title\":\"Bold total row on Sales Report\"") {
+		t.Fatalf("context: %q", turn.RequestsContext)
+	}
+	tapped := false
+	for _, h := range turn.History {
+		tapped = tapped || h.Text == "[tapped ➕ add another change on request #1]"
+	}
+	if !tapped {
+		t.Fatalf("➕ tap missing from history: %+v", turn.History)
+	}
+	req, _ := e.s.Q().RequestByID(context.Background(), 1)
+	if req.State != "spec_pending_ok" || req.SpecVersion != 2 || req.Title != "Bold total row on Sales Report (+1 more)" {
+		t.Fatalf("request %+v", req)
+	}
+
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(5, clientID, clientID, 5002, e.buttonData("✅"))}}
+	e.cycle(r)
+	if gh.creates != 1 {
+		t.Fatalf("creates %d", gh.creates)
+	}
+	body := gh.issues[0].Body
+	for _, want := range []string{"# [bot] Bold total row on Sales Report (+1 more)\n", "This request bundles 2 changes.",
+		"### Change 1: Bold total row on Sales Report", "### Change 2: Wider Item column on Add Order",
+		"- [ ] Long item names fit on Add Order", "> item wala column bada karo", "<!-- gopal-bot:request=1 spec=2 -->"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("issue body lacks %q:\n%s", want, body)
+		}
+	}
+}
+
+// A full request (5 changes) is read back without ➕.
+func TestReadbackRowsWithoutMore(t *testing.T) {
+	rows := readbackRows("admin", lifecycle.Buttons{"spec_ok": "a", "spec_change": "b", "cancel_ok": "c"})
+	if len(rows[0]) != 1 || rows[0][0].Text != "✅ Build it now" || rows[1][0].Data != "t:b" {
+		t.Fatalf("%+v", rows)
+	}
+}
+
+func TestIssueBodyGoldenBundle(t *testing.T) {
+	got := IssueBody(7, 4, "the client", lifecycle.Spec{Changes: []lifecycle.Change{
+		{Title: "Bold total", DesiredBehavior: "Bold total row", AcceptanceCriteria: []string{"Total row is bold"}, ClientQuotes: []string{"mota karo"}},
+		{Title: "Wider Item column", Problem: "Names are cut off", DesiredBehavior: "Wider Item column on Add Order",
+			AcceptanceCriteria: []string{"Long names fit"}, OutOfScope: []string{"Other screens"}, PhotoNotes: "A screenshot of Add Order."},
+	}})
+	want := `## Request #7 (from the client via gopal-bot, spec v4)
+
+This request bundles 2 changes. Build all of them in this one pull request, with one demo script that shows each of them.
+
+### Change 1: Bold total
+
+**What it should do:** Bold total row
+
+#### Acceptance criteria
+- [ ] Total row is bold
+
+#### The client's words (as received; voice notes are speech-to-text and may contain mistakes)
+> mota karo
+
+### Change 2: Wider Item column
+
+**Problem:** Names are cut off
+
+**What it should do:** Wider Item column on Add Order
+
+#### Acceptance criteria
+- [ ] Long names fit
+
+#### Out of scope
+- Other screens
+
+#### From the photos sent (described in words; photos aren't uploaded because this repo is public)
+A screenshot of Add Order.
+
+<!-- gopal-bot:request=7 spec=4 -->
 `
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)

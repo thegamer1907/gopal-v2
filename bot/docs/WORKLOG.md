@@ -4,6 +4,43 @@ Newest entry on top. Each entry covers what was done, any decisions, what was ve
 
 ---
 
+## 2026-12-01 — Bundled requests: collect changes until "build it now"
+**Why:** each request costs a cold conversation, a Claude run, CI and a demo. Harshit wants one request to collect
+several small changes, asking "anything else, or shall I build?" after each one is clear, until someone says build.
+
+**Built (DESIGN §7.4):**
+- **Spec:** `lifecycle.Spec` is now `{changes: [Change…]}`, at most `MaxChanges` = 5. Old one-change specs still
+  parse.
+- **Tools:** `Draft(…, number, change)` adds a change (0) or replaces change n. The new `RemoveChange` drops one.
+  Agent tools: `draft_spec` gains a required `change_number`, and there is a new `remove_change`.
+- **Read-back:** it lists every change, with ✅ build now / ➕ add more / ✏️ / ❌. ➕ is a new confirmation kind,
+  `spec_more`. It goes back to draft and the bot asks what else; it's not offered once the request is full.
+- **Migration 13:** rebuilds `confirmations` (the CHECK can't be altered in SQLite) and copies every row.
+- **Issue:** one numbered section per change, and the title is "<first> (+N more)". Single-change issues are
+  unchanged (the golden test still passes).
+- **Prompt:** "one request = one change; do the first" is replaced by the collect → read back → "aur kuch?" loop.
+  Unrelated wishes join the open request, and a wish during a build starts the next bundle.
+- **Duplicates:** a retried turn re-adding an identical change is a no-op, and a duplicate title is refused with
+  "use change_number n".
+
+**Tests (all green, `go test -race ./...`, `go vet`):**
+- **Lifecycle:** add / replace / remove / limits, the ➕ tap, the full request with no ➕, and the legacy spec.
+- **Store:** migration 13 run on a migration-12 database keeps its rows and still rejects unknown kinds.
+- **Runner:** an end-to-end test (read-back → ➕ → second change → ✅ → one issue with both changes), a golden test
+  for the multi-change issue body, and the rows without ➕.
+- **Agent:** every request tool is routed, and `draft_spec` requires `change_number`.
+- **Existing test changed:** the admin ✅ label is now "✅ Build it now".
+
+**Not done yet:**
+- The live bot (Docker, up since 2026-11-30) still runs the old code. Rebuilding it applies migration 13 to the
+  real bot database.
+- No real-phone run yet.
+- The Q&A eval wasn't re-run for the prompt change (it costs money, and it doesn't cover request flows).
+
+**Next:** rebuild the bot (`make up`) when Harshit says so, then try a two-change request from a phone. Then M7.
+
+---
+
 ## 2026-11-30 (late night) — M6 works end to end: request → demo → 🚀 → v0.15.2 released
 **What happened (issue #4 → PR #5, red outline on an Add Order row when Rate < Final Rate):**
 1. `main` (with demo scripts) was merged into PR #5 by hand; there was one docs conflict in DECISIONS.md, and both

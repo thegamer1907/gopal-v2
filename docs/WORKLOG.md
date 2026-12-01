@@ -18,6 +18,16 @@ release on Windows.
 
 ---
 
+## 2026-12-01 — gopal-bot: bundled requests; Claude workflow fixes
+- **Bot:** one request now collects up to 5 changes. After each change is clear, the bot asks "aur kuch, ya ab
+  banaun?" with ✅ / ➕ buttons. Details are in `bot/docs/WORKLOG.md` and `bot/DESIGN §7.4`. The bot isn't
+  redeployed yet, and its changes are uncommitted.
+- **`claude.yml`** (pushed): the PR is always opened; the checks run as `npm --prefix …`; blocked commands are
+  logged; the model is Opus; and the PR title and body are checked on label runs (DECISIONS 2026-12-01). Issue #6
+  became PR #7, which was merged.
+
+---
+
 ## 2026-11-30 (end of day) — Where things stand
 **App:** v0.15.2 is released. It's the red outline on an Add Order row when Rate < Final Rate (issue #4, PR #5),
 built by Claude Code and shipped by gopal-bot on the client's 🚀. The border was checked through the demo

@@ -55,6 +55,8 @@ func (s *requestSession) RunRequestTool(ctx context.Context, name string, input 
 	switch name {
 	case "draft_spec":
 		out, err = s.draft(ctx, input)
+	case "remove_change":
+		out, err = s.removeChange(ctx, input)
 	case "propose_spec_for_confirmation":
 		out, err = s.propose(ctx, input)
 	case "cancel_request":
@@ -76,8 +78,11 @@ func (s *requestSession) RunRequestTool(ctx context.Context, name string, input 
 }
 
 func (s *requestSession) draft(ctx context.Context, input []byte) (string, error) {
-	var spec lifecycle.Spec
-	if err := json.Unmarshal(input, &spec); err != nil {
+	var in struct {
+		Number int `json:"change_number"`
+		lifecycle.Change
+	}
+	if err := json.Unmarshal(input, &in); err != nil {
 		return "", &lifecycle.Rejection{Reason: "invalid input: " + err.Error()}
 	}
 	var (
@@ -86,7 +91,7 @@ func (s *requestSession) draft(ctx context.Context, input []byte) (string, error
 	)
 	err := s.r.Store.Tx(ctx, func(q *store.Q) error {
 		var err error
-		req, created, err = s.r.Lifecycle.Draft(ctx, q, s.job.UserID, "agent:"+s.job.Role, spec)
+		req, created, err = s.r.Lifecycle.Draft(ctx, q, s.job.UserID, "agent:"+s.job.Role, in.Number, in.Change)
 		return err
 	})
 	if err != nil {
@@ -96,15 +101,46 @@ func (s *requestSession) draft(ctx context.Context, input []byte) (string, error
 		s.started = append(s.started, req)
 	}
 	s.proposal = nil // a proposal made earlier in this turn is outdated now
+	return s.specStatus(ctx, req), nil
+}
+
+func (s *requestSession) removeChange(ctx context.Context, input []byte) (string, error) {
+	var in struct {
+		Number int `json:"change_number"`
+	}
+	if err := json.Unmarshal(input, &in); err != nil {
+		return "", &lifecycle.Rejection{Reason: "invalid input: " + err.Error()}
+	}
+	var req store.Request
+	err := s.r.Store.Tx(ctx, func(q *store.Q) error {
+		var err error
+		req, err = s.r.Lifecycle.RemoveChange(ctx, q, s.job.UserID, "agent:"+s.job.Role, in.Number)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	s.proposal = nil
+	return fmt.Sprintf("Removed change %d. ", in.Number) + s.specStatus(ctx, req), nil
+}
+
+// specStatus tells the model where the request stands after a draft change: its
+// numbered changes and what's still missing before it can be proposed.
+func (s *requestSession) specStatus(ctx context.Context, req store.Request) string {
 	sv, _ := s.r.Store.Q().SpecVersionOf(ctx, req.ID, req.SpecVersion)
 	parsed, _ := lifecycle.ParseSpec(sv.Spec)
-	msg := fmt.Sprintf("Saved request #%d, spec v%d (state %s).", req.ID, req.SpecVersion, req.State)
+	var titles []string
+	for i, c := range parsed.Changes {
+		titles = append(titles, fmt.Sprintf("%d. %s", i+1, c.Title))
+	}
+	msg := fmt.Sprintf("Saved request #%d, spec v%d (state %s), %d of at most %d changes: %s.",
+		req.ID, req.SpecVersion, req.State, len(parsed.Changes), lifecycle.MaxChanges, strings.Join(titles, "; "))
 	if miss := parsed.Missing(); len(miss) > 0 {
 		msg += " Still missing before it can be proposed: " + strings.Join(miss, ", ") + "."
 	} else {
-		msg += " Complete: propose it when there are no open questions."
+		msg += " Complete: propose it (reading back all the changes) when there are no open questions."
 	}
-	return msg, nil
+	return msg
 }
 
 func (s *requestSession) propose(ctx context.Context, input []byte) (string, error) {
@@ -131,7 +167,11 @@ func (s *requestSession) propose(ctx context.Context, input []byte) (string, err
 		return "", err
 	}
 	s.proposal = &proposal{req: req, buttons: btns, readback: strings.TrimSpace(in.Readback), devanagari: strings.TrimSpace(in.Devanagari)}
-	return fmt.Sprintf("Request #%d v%d will be read back with buttons after your reply line. Nothing is built until the ✅ tap.", req.ID, req.SpecVersion), nil
+	more := " and ➕ (add another change)"
+	if _, ok := btns["spec_more"]; !ok {
+		more = "; it's full, so there's no ➕ button"
+	}
+	return fmt.Sprintf("Request #%d v%d will be read back after your reply line, with ✅ (build it now)%s. Nothing is built until the ✅ tap.", req.ID, req.SpecVersion, more), nil
 }
 
 func (s *requestSession) askCancel(ctx context.Context, input []byte) (string, error) {
@@ -207,13 +247,19 @@ type SendButtonsJob struct {
 
 const tapPrefix = "t:" // callback_data = "t:" + token
 
+// readbackRows: [✅ build now] [➕ add more] / [✏️ change] [❌ drop]. ➕ is left out once
+// the request holds lifecycle.MaxChanges changes (Propose issues no spec_more token).
 func readbackRows(role string, b lifecycle.Buttons) [][]telegram.Button {
-	ok, change, drop := "✅ Haan, yahi banao", "✏️ Badlav", "❌ Rehne do"
+	ok, more, change, drop := "✅ Bas, ab banao", "➕ Aur kuch hai", "✏️ Badlav", "❌ Rehne do"
 	if role == "admin" {
-		ok, change, drop = "✅ Build it", "✏️ Change", "❌ Drop"
+		ok, more, change, drop = "✅ Build it now", "➕ Add more", "✏️ Change", "❌ Drop"
+	}
+	first := []telegram.Button{{Text: ok, Data: tapPrefix + b["spec_ok"]}}
+	if t, has := b["spec_more"]; has {
+		first = append(first, telegram.Button{Text: more, Data: tapPrefix + t})
 	}
 	return [][]telegram.Button{
-		{{Text: ok, Data: tapPrefix + b["spec_ok"]}},
+		first,
 		{{Text: change, Data: tapPrefix + b["spec_change"]}, {Text: drop, Data: tapPrefix + b["cancel_ok"]}},
 	}
 }
@@ -228,7 +274,7 @@ func cancelRows(role string, b lifecycle.Buttons) [][]telegram.Button {
 
 func tokensOf(b lifecycle.Buttons) []string {
 	var out []string
-	for _, k := range []string{"spec_ok", "spec_change", "cancel_ok", "cancel_no"} {
+	for _, k := range []string{"spec_ok", "spec_more", "spec_change", "cancel_ok", "cancel_no"} {
 		if t, ok := b[k]; ok {
 			out = append(out, t)
 		}
@@ -286,7 +332,13 @@ func (r *Runner) requestsContext(ctx context.Context, userID int64) string {
 		fmt.Fprintf(&b, "- #%d %q (%s): %s\n", x.ID, x.Title, who, stateWords[x.State])
 		if x.CreatedBy == userID && (x.State == "draft" || x.State == "spec_pending_ok") {
 			if sv, err := q.SpecVersionOf(ctx, x.ID, x.SpecVersion); err == nil {
-				fmt.Fprintf(&b, "  This user's open request, spec v%d: %s\n", x.SpecVersion, sv.Spec)
+				if spec, err := lifecycle.ParseSpec(sv.Spec); err == nil {
+					fmt.Fprintf(&b, "  This user's open request, spec v%d, %d of at most %d changes:\n", x.SpecVersion, len(spec.Changes), lifecycle.MaxChanges)
+					for i, c := range spec.Changes {
+						js, _ := json.Marshal(c)
+						fmt.Fprintf(&b, "  - change %d: %s\n", i+1, js)
+					}
+				}
 			}
 		}
 	}

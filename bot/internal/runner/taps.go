@@ -35,6 +35,7 @@ var tapReplies = map[string]map[string]string{
 		"building":    "Theek hai! 👍 Kaam shuru ho gaya. Taiyaar hone par main aapko bataunga.",
 		"queued":      "Theek hai! 👍 Ye abhi chal rahe kaam ke baad shuru hoga.",
 		"spec_change": "Bataiye kya badalna hai, bol kar ya likh kar.",
+		"spec_more":   "Boliye, aur kya badalna hai? Bol kar ya likh kar bataiye.",
 		"cancel_ok":   "Theek hai, ye kaam nahi karenge.",
 		"cancel_no":   "Theek hai, ye kaam chalta rahega.",
 		"ship_ok":     "Theek hai! 🚀 Naya version bhej raha hoon.",
@@ -45,6 +46,7 @@ var tapReplies = map[string]map[string]string{
 		"building":    "Confirmed. Creating the GitHub issue…",
 		"queued":      "Confirmed and queued behind the request being built.",
 		"spec_change": "OK, tell me what to change.",
+		"spec_more":   "OK, what else should go in this request?",
 		"cancel_ok":   "Dropped.",
 		"cancel_no":   "OK, keeping it.",
 		"ship_ok":     "Shipping: checks, merge, tag.",
@@ -53,7 +55,7 @@ var tapReplies = map[string]map[string]string{
 	},
 }
 
-var tapLabels = map[string]string{"spec_ok": "✅ confirm", "spec_change": "✏️ change", "cancel_ok": "❌ drop/cancel", "cancel_no": "keep",
+var tapLabels = map[string]string{"spec_ok": "✅ confirm", "spec_more": "➕ add another change", "spec_change": "✏️ change", "cancel_ok": "❌ drop/cancel", "cancel_no": "keep",
 	"ship_ok": "🚀 ship the demoed version", "ship_change": "✏️ wants changes to the demo"}
 
 // handleCallback is a button tap. The transition runs in the inbox transaction, so the
