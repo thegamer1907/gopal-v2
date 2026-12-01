@@ -536,6 +536,13 @@ The client's standing feedback is that the UI **uses too much space**, so a dens
   successful call ends with the app quitting itself — there's no further success message
   to show, just the window closing and reopening. Errors render `text-destructive`, same
   as Database.
+- **Update prompt on launch** (issue #6, `components/UpdatePrompt.tsx`, app-wide): once per
+  launch the app silently runs the same check. Only when a newer release exists, a modal
+  `AlertDialog` shows **"Update available: vX.Y.Z"**, "(you have vA.B.C)", the release notes
+  in a scrollable box, and two buttons: **Remind me later** (outline, just closes) and
+  **Download & Install** (primary). Download & Install shows the same green status line as
+  Settings, or the error in red, inside the dialog. The dialog can't be dismissed while
+  installing. Up to date, offline or an error shows nothing.
 
 ## Open decisions
 _None blocking._

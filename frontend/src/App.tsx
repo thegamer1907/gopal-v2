@@ -11,6 +11,7 @@ import {Companies} from '@/pages/Companies';
 import {Customers} from '@/pages/Customers';
 import {Reports} from '@/pages/Reports';
 import {Settings} from '@/pages/Settings';
+import {UpdatePrompt} from '@/components/UpdatePrompt';
 
 // App shell: a flat, always-visible top navigation bar (TopNav) above the routed
 // page content, which scrolls vertically below it (full-width). The outer column is
@@ -42,6 +43,7 @@ function App() {
                         </Routes>
                     </main>
                 </div>
+                <UpdatePrompt/>
             </UnsavedChangesProvider>
         </HashRouter>
     );
