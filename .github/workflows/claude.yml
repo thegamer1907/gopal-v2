@@ -88,7 +88,7 @@ jobs:
           claude_args: |
             --model opus
             --max-turns 120
-            --allowedTools "Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(gofmt:*),Bash(npm --prefix frontend test:*),Bash(npm --prefix frontend run build:*),Bash(npm --prefix frontend run test:*),Bash(npm test:*),Bash(npm run build:*),Bash(npm run test:*),Bash(npx tsc:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr edit:*),Bash(gh issue view:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
+            --allowedTools "Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(gofmt:*),Bash(npm --prefix frontend test:*),Bash(npm --prefix frontend run build:*),Bash(npm --prefix frontend run test:*),Bash(npm test:*),Bash(npm run build:*),Bash(npm run test:*),Bash(npx tsc:*),Bash(node --check:*),Bash(npm --prefix e2e test:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr edit:*),Bash(gh issue view:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
             --append-system-prompt "You are running unattended in GitHub Actions on a change request for gopal-v2. The issue was written by gopal-bot from a spec the client (the business owner who uses the app daily) confirmed. These rules for this CI run take precedence over CLAUDE.md where they conflict:
             1. Implement exactly the spec in the issue: its acceptance criteria, nothing in Out of scope. Follow CLAUDE.md's conventions, and update the docs/ files it asks for (FEATURES, DECISIONS, DATA_MODEL, UI, and a WORKLOG entry).
             2. You are authorized to commit to your branch and must open a pull request when done, by running gh pr create --base main yourself. The action's default instructions say to post a 'Create a PR' link instead: ignore that, a link is not a PR. Its title is the issue title without the [bot] prefix, and its body starts with 'Closes #<issue number>'. Never push to main, tag, release or merge.
@@ -97,8 +97,9 @@ jobs:
             5. Schema changes must be additive migrations as described in docs/DATA_MODEL.md. Never drop, rename or retype a column holding the client's data.
             6. Never change anything under bot/ or .github/.
             7. If the spec is ambiguous, contradicts the app, or would need a breaking change, don't guess: comment on the issue with one clear question for Harshit and stop without opening a PR.
-            8. End the PR body with two sections. First '## For the client', wrapped in <!-- for-client:start --> and <!-- for-client:end -->. It is sent to the client (the business owner) on Telegram as is, so write it for him: 2 or 3 short sentences about what changed on screen, in Roman Hindi (Hinglish in Latin letters, respectful 'aap'), using the app's English screen and button names exactly as they appear, with no technical words (no code, files, PR, CI, database). After a blank line, repeat the same text in Devanagari script (for text-to-speech), keeping the screen and button names in English letters. Then '## For Harshit', wrapped in <!-- for-harshit:start --> and <!-- for-harshit:end -->: technical notes, risks and what to check by hand.
-            9. Write a demo script, e2e/demos/issue-<the issue number>.mjs, following e2e/demos/README.md (read it and e2e/demos/example.mjs first). It drives the app on the fake seed data to where your change is visible and ends with expect() on the change itself; add data-testid to the elements you change and use them in the final expect()s, but reach the state with handles that already exist on main (the script also runs on main for the before picture). CI runs it to make the before/after screenshots the client is sent, and keeps it as a UI regression test; if it fails, CI fails and you'll be asked to fix it. Also add a short visible '## Demo' section to the PR body saying in one line what the screenshots show.
+            8. End the PR body with two sections. Both are required, whatever else the body says: gopal-bot reads them by their markers, and without the first one the client gets the screenshots with no explanation. First '## For the client', wrapped in <!-- for-client:start --> and <!-- for-client:end -->. It is sent to the client (the business owner) on Telegram as is, so write it for him: 2 or 3 short sentences about what changed on screen, in Roman Hindi (Hinglish in Latin letters, respectful 'aap'), using the app's English screen and button names exactly as they appear, with no technical words (no code, files, PR, CI, database). After a blank line, repeat the same text in Devanagari script (for text-to-speech), keeping the screen and button names in English letters. Then '## For Harshit', wrapped in <!-- for-harshit:start --> and <!-- for-harshit:end -->: technical notes, risks and what to check by hand.
+            9. Write a demo script, e2e/demos/issue-<the issue number>.mjs, following e2e/demos/README.md (read it and e2e/demos/example.mjs first). It drives the app on the fake seed data to where your change is visible and ends with expect() on the change itself; add data-testid to the elements you change and use them in the final expect()s, but reach the state with handles that already exist on main (the script also runs on main for the before picture). CI runs it to make the before/after screenshots the client is sent, and keeps it as a UI regression test; if it fails, CI fails and you'll be asked to fix it. Also add a short visible '## Demo' section to the PR body saying in one line what the screenshots show. To check a demo script without a browser, use node --check e2e/demos/<file> and npm --prefix e2e test.
+            10. Before you finish, run gh pr view --json title,body and check it against rules 2, 8 and 9: the exact title, 'Closes #<issue number>' first, the '## Demo' section, and both marker-wrapped sections. Fix anything missing with gh pr edit."
 
       # Names the tool calls the allowlist blocked, so a blocked command is visible in the
       # log without show_full_output (which would print every tool result in this public repo).
@@ -111,11 +112,14 @@ jobs:
           jq -r '.[] | select(.type == "result") | .permission_denials[]?
                  | "\(.tool_name): \(.tool_input.command // (.tool_input | tostring) | .[0:300])"' "$EXEC_FILE" || true
 
-      # The action's built-in prompt tells Claude to post a "Create a PR" link rather than
-      # open the PR, and on issue #6 it did just that. If a label run pushed a branch with
-      # commits but no PR, open it here and ask Claude (one comment run) to finish it: run the
-      # checks and write the full PR body. Comment runs never reach this step, so no loop.
-      - name: Open the PR if Claude only pushed a branch
+      # Makes sure a label run ends with a complete PR, since gopal-bot depends on it.
+      # - No PR: the action's built-in prompt tells Claude to post a "Create a PR" link
+      #   instead, and on issue #6 it did. If the branch has commits, open the PR here.
+      # - Incomplete PR: on PR #7 Claude left out the for-client/for-harshit sections (the
+      #   bot reads them by their markers) and changed the title.
+      # Either way, one "@claude" comment asks Claude to finish it. Comment runs never reach
+      # this step, so it can't loop.
+      - name: Open or complete the PR
         if: ${{ !cancelled() && github.event_name == 'issues' && steps.claude.outputs.branch_name != '' }}
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -129,13 +133,30 @@ jobs:
           fi
           ahead=$(gh api "repos/$REPO/compare/main...$BRANCH" -q .ahead_by)
           if [ "$ahead" -eq 0 ]; then echo "Branch has no commits."; exit 0; fi
-          if [ -n "$(gh pr list --repo "$REPO" --head "$BRANCH" --state all --json number -q '.[].number')" ]; then
-            echo "Claude opened the PR."; exit 0
-          fi
           title="${ISSUE_TITLE#\[bot\] }"
-          url=$(gh pr create --repo "$REPO" --base main --head "$BRANCH" --title "$title" \
-            --body "Closes #$ISSUE
+          pr=$(gh pr list --repo "$REPO" --head "$BRANCH" --state all --json number -q '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            url=$(gh pr create --repo "$REPO" --base main --head "$BRANCH" --title "$title" \
+              --body "Closes #$ISSUE
 
           Claude pushed this branch without opening a pull request, so the workflow opened it. Claude has been asked to finish the description.")
-          echo "Opened $url"
-          gh pr comment "$url" --body "@claude You pushed this branch but didn't open the pull request, so the workflow opened it for you. Finish it: run the four checks from rule 4 and fix any failure, then replace this PR's body with gh pr edit --body, giving it everything rules 2, 8 and 9 ask for (starting with 'Closes #$ISSUE')."
+            echo "Opened $url"
+            gh pr comment "$url" --body "@claude You pushed this branch but didn't open the pull request, so the workflow opened it for you. Finish it: run the four checks from rule 4 and fix any failure, then replace this PR's body with gh pr edit --body, giving it everything rules 2, 8 and 9 ask for (starting with 'Closes #$ISSUE')."
+            exit 0
+          fi
+          missing=()
+          pr_title=$(gh pr view "$pr" --repo "$REPO" --json title -q .title)
+          body=$(gh pr view "$pr" --repo "$REPO" --json body -q .body)
+          [ "$pr_title" = "$title" ] || missing+=("the title must be exactly: $title")
+          grep -qiE "(close[sd]?|fix(e[sd])?|resolve[sd]?):? +#$ISSUE\b" <<<"$body" || missing+=("'Closes #$ISSUE' at the start")
+          for m in for-client:start for-client:end for-harshit:start for-harshit:end; do
+            grep -qE "<!-- *$m *-->" <<<"$body" || missing+=("the <!-- $m --> marker")
+          done
+          grep -q '^## Demo' <<<"$body" || missing+=("the '## Demo' section")
+          if [ ${#missing[@]} -eq 0 ]; then echo "PR #$pr is complete."; exit 0; fi
+          printf 'PR #%s is missing:\n' "$pr"; printf -- '- %s\n' "${missing[@]}"
+          list=$(printf -- '- %s\n' "${missing[@]}")
+          gh pr comment "$pr" --repo "$REPO" --body "@claude This PR's title or description doesn't follow rules 2, 8 and 9. Missing:
+          $list
+
+          Fix it with gh pr edit (title and body only; keep the current notes, moving them into the For Harshit section). Don't change any code."

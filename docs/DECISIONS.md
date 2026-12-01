@@ -1467,3 +1467,17 @@ have to re-litigate.
   script, then reloads. Because every demo shares one page, `e2e/demo.mjs` now runs an optional per-screen
   `cleanup(page)` after the screenshot. Here it removes the fake and reloads, so the dialog can't block later
   regression scripts.
+
+### 2026-12-01 — Claude Code: check the PR title and body on label runs
+- **Problem (PR #7):** Claude opened the PR itself, but the body had no for-client or for-harshit sections (gopal-bot
+  reads them by their markers, so the client would get no explanation) and no "## Demo" section, and the title was
+  Claude's own. It was merged as is, because the code and the demo were fine.
+- **Decision (`claude.yml`):**
+  - **Rules:** rule 8 now says both sections are required and why. A new rule 10 tells Claude to check the PR with
+    `gh pr view` and fix it with `gh pr edit`.
+  - **Step:** the fallback step is now "Open or complete the PR". On a label run, it also checks an existing PR's
+    title, `Closes #N`, the four markers and "## Demo". If anything is missing, one `@claude` comment lists it.
+    Comment runs never reach the step, so it can't loop.
+  - **Allowlist:** adds `node --check` and `npm --prefix e2e test`, two of the commands blocked on issue #6.
+  - **Quote fix:** the `--append-system-prompt` string never had its closing quote. The action's parser read to
+    the end of the block anyway. It's closed now.
