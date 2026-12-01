@@ -3,3 +3,4 @@ data/
 /gopal-bot
 secrets/
 *.pem
+backups/

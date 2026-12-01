@@ -57,6 +57,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+// Ping checks the database answers (the webhook server's /healthz).
+func (s *Store) Ping(ctx context.Context) error {
+	var one int
+	return s.db.QueryRowContext(ctx, `SELECT 1`).Scan(&one)
+}
+
 // Q returns query methods bound to the plain connection (each call auto-commits).
 func (s *Store) Q() *Q { return &Q{ex: s.db, now: s.Now} }
 

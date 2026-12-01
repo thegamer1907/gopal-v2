@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -274,5 +275,23 @@ func TestSendPhotos(t *testing.T) {
 	}
 	if _, err := c.SendPhotos(ctx, 1, make([]Photo, 11)); err == nil {
 		t.Fatal("11 photos accepted")
+	}
+}
+
+func TestSetWebhook(t *testing.T) {
+	var gotPath string
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		json.NewDecoder(r.Body).Decode(&got)
+		io.WriteString(w, `{"ok":true,"result":true}`)
+	}))
+	defer srv.Close()
+	if err := NewClient(srv.URL, tok).SetWebhook(context.Background(), "https://1-2-3-4.sslip.io/tg/x", "sec_ret"); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/bot"+tok+"/setWebhook" || got["url"] != "https://1-2-3-4.sslip.io/tg/x" || got["secret_token"] != "sec_ret" ||
+		got["drop_pending_updates"] != false || fmt.Sprint(got["allowed_updates"]) != "[message callback_query]" {
+		t.Fatalf("path %s body %v", gotPath, got)
 	}
 }

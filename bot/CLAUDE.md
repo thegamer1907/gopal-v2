@@ -47,6 +47,8 @@ an entry to `bot/docs/WORKLOG.md`, and a one-line pointer entry to the root `doc
 - `make test` runs `go test -race ./...`. `make lint` runs the gofmt check and `go vet`.
 - `make up` / `make down` / `make logs`: Docker Compose, the default way to run (reads `bot/.env`, data on the
   `botdata` volume).
+- Production (M8): `make prod-deploy|prod-status|prod-logs|prod-backup-pull HOST=ubuntu@<ip>` from the Mac,
+  `make prod-up` on the server. The runbook is `bot/docs/OPERATIONS.md`. Only what's pushed to `main` is deployed.
 - `make run`: run without Docker (reads `bot/.env`, data in `bot/data/`).
 - Eval (`bot/docs/EVAL.md`): `make eval-approve` (Harshit's step, after any change to `cmd/eval` or the cases),
   `make eval-selftest`, `make eval-pilot`, `make eval VARIANT=vN`, `make eval-regrade`. They cost money, so

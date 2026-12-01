@@ -1531,3 +1531,38 @@ A screenshot of Add Order.
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// Webhook mode (M8): an update Telegram posts goes through the same inbox as a polled
+// one, a redelivery is handled once, and Run never calls getUpdates.
+func TestAcceptUpdateWebhookMode(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner()
+	r.NoPolling = true
+	ctx := context.Background()
+	upd := update(1, clientID, "private", "namaste")
+	for range 2 { // Telegram retried: stored once
+		if err := r.AcceptUpdate(ctx, upd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.AcceptUpdate(ctx, json.RawMessage(`{"no_update_id":true}`)); err != nil {
+		t.Fatalf("undecodable update must be dropped, not retried: %v", err)
+	}
+	if n, _ := e.s.Q().Count(ctx, "inbox"); n != 1 {
+		t.Fatalf("inbox rows %d", n)
+	}
+	if err := r.ProcessInbox(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.drain(r)
+	if got := e.sentTo(clientID); len(got) != 1 {
+		t.Fatalf("client got %q", got)
+	}
+
+	rc, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	r.Run(rc)
+	if len(e.tg.offsets) != 0 {
+		t.Fatalf("getUpdates called %d times in webhook mode", len(e.tg.offsets))
+	}
+}

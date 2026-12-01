@@ -1,0 +1,21 @@
+# Caddy in front of gopal-bot in production (M8): HTTPS with an automatic certificate
+# for PUBLIC_HOST (e.g. 1-2-3-4.sslip.io), and only the bot's three routes exposed.
+{$PUBLIC_HOST} {
+	request_body {
+		max_size 10MB
+	}
+
+	@bot path /tg/* /gh /healthz
+	handle @bot {
+		reverse_proxy bot:8080
+	}
+
+	handle {
+		respond 404
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

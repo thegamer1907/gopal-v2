@@ -100,7 +100,12 @@ the polite client message + admin alert.
 **Tests:** every admin command role-gated; pause blocks outbox GitHub effects but not Telegram;
 budget math; timers fire once (dedupe key).
 
-## M8 — Deploy (pick the host here)
+## M8 — Deploy 🔨 built 2026-12-01 (host: Oracle Cloud Always Free + PAYG, sslip.io; not deployed yet, see OPERATIONS.md)
+**Done:** the webhook server (`internal/webhook`, `/tg/<derived path>`, `/gh`, `/healthz`), `TELEGRAM_MODE` and
+`setWebhook` on start, the prod compose override (Caddy, health check, daily backup), the make targets and
+`docs/OPERATIONS.md`. Tests: signatures good/bad/missing, config validation, `setWebhook`, and the webhook path into
+the inbox. Smoke-tested locally against a fake Bot API. **Left:** the real server, the GitHub App webhook switch,
+the client on the new prod bot, a restore drill, and the optional CI smoke workflow.
 **Build:** add Caddy to the existing `docker-compose.yml` (a prod override file), Caddyfile with the two
 routes, `setWebhook` on start (prod token), health check, daily SQLite backup + restore drill,
 `docs/OPERATIONS.md` runbook (rotate secrets, restore backup, re-point webhooks, read logs, common

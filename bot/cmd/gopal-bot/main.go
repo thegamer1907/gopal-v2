@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -30,6 +31,7 @@ import (
 	"github.com/thegamer1907/gopal-v2/bot/internal/speech/sarvam"
 	"github.com/thegamer1907/gopal-v2/bot/internal/store"
 	"github.com/thegamer1907/gopal-v2/bot/internal/telegram"
+	"github.com/thegamer1907/gopal-v2/bot/internal/webhook"
 )
 
 func main() {
@@ -58,12 +60,14 @@ func run() error {
 	defer st.Close()
 
 	tg := telegram.NewClient(cfg.TelegramAPIBase, cfg.TelegramToken)
-	// Long-polling and webhooks are mutually exclusive; make sure no webhook is set.
-	initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	err = tg.DeleteWebhook(initCtx)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("telegram deleteWebhook: %w", err)
+	if cfg.TelegramMode == "polling" {
+		// Long-polling and webhooks are mutually exclusive; make sure no webhook is set.
+		initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err = tg.DeleteWebhook(initCtx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("telegram deleteWebhook: %w", err)
+		}
 	}
 
 	docs := startAppDocs(ctx, log, cfg)
@@ -76,7 +80,7 @@ func run() error {
 		Log:           log,
 	}
 
-	log.Info("gopal-bot starting", "mode", "long-polling", "db", dbPath, "model", cfg.Model,
+	log.Info("gopal-bot starting", "telegram", cfg.TelegramMode, "github_webhook", cfg.GitHubWebhookSecret != "", "db", dbPath, "model", cfg.Model,
 		"client_id", cfg.ClientID, "admin_id", cfg.AdminID)
 	r := &runner.Runner{
 		Store:           st,
@@ -106,8 +110,57 @@ func run() error {
 			log.Info("no GITHUB_EVENTS_URL: checking GitHub every", "interval", cfg.ReconcileEvery.String())
 		}
 	}
+	if cfg.Webhooks() {
+		if err := startWebhooks(ctx, log, cfg, st, r, tg); err != nil {
+			return err
+		}
+	}
 	r.Run(ctx)
 	log.Info("gopal-bot stopped")
+	return nil
+}
+
+// startWebhooks serves Telegram and GitHub webhooks (M8) behind Caddy, then, in webhook
+// mode, points Telegram at it. The server is listening before setWebhook, so the first
+// deliveries find it; anything earlier is retried by Telegram.
+func startWebhooks(ctx context.Context, log *slog.Logger, cfg config.Config, st *store.Store, r *runner.Runner, tg *telegram.Client) error {
+	ws := &webhook.Server{
+		GitHubSecret: cfg.GitHubWebhookSecret,
+		OnGitHub:     func(string, string) { r.Nudge() },
+		Health:       st.Ping,
+		Log:          log,
+	}
+	if cfg.TelegramMode == "webhook" {
+		ws.TelegramPath = webhook.TelegramPath(cfg.TelegramWebhookSecret)
+		ws.TelegramSecret = cfg.TelegramWebhookSecret
+		ws.OnTelegram = r.AcceptUpdate
+		r.NoPolling = true
+	}
+	ln, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		return fmt.Errorf("webhook server: %w", err)
+	}
+	srv := &http.Server{Handler: ws.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Error("webhook server stopped", "err", err)
+		}
+	}()
+	go func() {
+		<-ctx.Done()
+		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		srv.Shutdown(shut)
+	}()
+	log.Info("webhook server listening", "addr", cfg.ListenAddr, "telegram", ws.TelegramPath != "", "github", ws.GitHubSecret != "")
+	if cfg.TelegramMode == "webhook" {
+		initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if err := tg.SetWebhook(initCtx, cfg.PublicURL+ws.TelegramPath, cfg.TelegramWebhookSecret); err != nil {
+			return fmt.Errorf("telegram setWebhook: %w", err)
+		}
+		log.Info("telegram webhook set", "host", cfg.PublicURL)
+	}
 	return nil
 }
 

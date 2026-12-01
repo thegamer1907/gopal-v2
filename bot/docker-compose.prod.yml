@@ -1,0 +1,70 @@
+# Production override (M8), used on the server together with docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# (or `make prod-up`). Adds Caddy for HTTPS webhooks and a daily database backup.
+# bot/.env on the server holds the prod token and secrets, plus PUBLIC_HOST and
+# PUBLIC_URL; see bot/docs/OPERATIONS.md.
+services:
+  bot:
+    image: gopal-bot:prod
+    environment:
+      TELEGRAM_MODE: webhook
+      LISTEN_ADDR: ":8080"
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging: &logs
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      - bot
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:?set PUBLIC_HOST in bot/.env, e.g. 1-2-3-4.sslip.io}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    logging: *logs
+
+  # Once a day: a consistent copy of bot.db (sqlite3 .backup works while the bot is
+  # writing) into the botbackups volume, keeping 14 days. `make prod-backup-pull`
+  # copies the newest one off the server.
+  backup:
+    image: alpine:3.22
+    restart: unless-stopped
+    volumes:
+      - botdata:/data
+      - botbackups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        apk add --no-cache sqlite >/dev/null
+        while true; do
+          f=/backups/bot-$$(date -u +%Y-%m-%d).db
+          if sqlite3 /data/bot.db ".backup $$f" && sqlite3 "$$f" "PRAGMA integrity_check;" | grep -qx ok; then
+            echo "backup ok: $$f"
+          else
+            echo "BACKUP FAILED: $$f"
+          fi
+          find /backups -name 'bot-*.db' -mtime +14 -delete
+          sleep 86400
+        done
+    logging: *logs
+
+volumes:
+  caddydata:
+  caddyconfig:
+  botbackups:

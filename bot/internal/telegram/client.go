@@ -131,7 +131,7 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64, timeout time.Dura
 	err := c.call(ctx, "getUpdates", map[string]any{
 		"offset":          offset,
 		"timeout":         int(timeout.Seconds()),
-		"allowed_updates": []string{"message", "callback_query"},
+		"allowed_updates": AllowedUpdates,
 	}, &out)
 	return out, err
 }
@@ -359,6 +359,23 @@ func (c *Client) SendVoice(ctx context.Context, chatID int64, ogg []byte, second
 }
 
 // DeleteWebhook removes any webhook so getUpdates works (they are mutually exclusive).
+// AllowedUpdates are the update types the bot handles, for getUpdates and setWebhook.
+var AllowedUpdates = []string{"message", "callback_query"}
+
+// SetWebhook points Telegram at url (prod, M8). Every delivery carries secret in the
+// X-Telegram-Bot-Api-Secret-Token header. Pending updates are kept, so nothing sent
+// while the bot was switching over is lost. Updates are handled one at a time by the
+// inbox anyway, so a few connections are plenty.
+func (c *Client) SetWebhook(ctx context.Context, url, secret string) error {
+	return c.call(ctx, "setWebhook", map[string]any{
+		"url":                  url,
+		"secret_token":         secret,
+		"allowed_updates":      AllowedUpdates,
+		"drop_pending_updates": false,
+		"max_connections":      4,
+	}, nil)
+}
+
 func (c *Client) DeleteWebhook(ctx context.Context) error {
 	return c.call(ctx, "deleteWebhook", map[string]any{"drop_pending_updates": false}, nil)
 }

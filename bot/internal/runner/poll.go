@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
@@ -44,6 +45,23 @@ func (r *Runner) PollOnce(ctx context.Context) error {
 		}
 	}
 	if err := q.SetSetting(ctx, offsetKey, strconv.FormatInt(next, 10)); err != nil {
+		return err
+	}
+	poke(r.wakeWorker)
+	return nil
+}
+
+// AcceptUpdate stores one update Telegram posted to the webhook (M8), the same way a
+// polled one is stored. A redelivered update is deduped by the inbox (tg:<update_id>).
+// An error means it wasn't stored: the webhook answers 500 and Telegram retries.
+func (r *Runner) AcceptUpdate(ctx context.Context, raw json.RawMessage) error {
+	r.defaults()
+	id, err := telegram.UpdateID(raw)
+	if err != nil || id <= 0 {
+		r.Log.Warn("skipping webhook body without an update_id", "err", err)
+		return nil // retrying won't help
+	}
+	if _, err := r.Store.Q().InboxAdd(ctx, "telegram", fmt.Sprintf("tg:%d", id), raw); err != nil {
 		return err
 	}
 	poke(r.wakeWorker)

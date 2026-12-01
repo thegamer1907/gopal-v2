@@ -112,6 +112,10 @@ type Runner struct {
 	// TypingEvery is the "typing…" heartbeat interval (default 4s; Telegram shows it ~5s).
 	TypingEvery time.Duration
 
+	// NoPolling: updates arrive through the Telegram webhook (AcceptUpdate), so Run
+	// doesn't call getUpdates (Telegram refuses it while a webhook is set).
+	NoPolling bool
+
 	wakeWorker chan struct{}
 	wakeOutbox chan struct{}
 	nudge      chan struct{}
@@ -203,7 +207,12 @@ func JitteredBackoff(attempt int) time.Duration {
 func (r *Runner) Run(ctx context.Context) {
 	r.defaults()
 	done := make(chan struct{}, 4)
-	go func() { r.pollLoop(ctx); done <- struct{}{} }()
+	go func() {
+		if !r.NoPolling {
+			r.pollLoop(ctx)
+		}
+		done <- struct{}{}
+	}()
 	go func() { r.loop(ctx, r.wakeWorker, r.ProcessInbox); done <- struct{}{} }()
 	go func() { r.loop(ctx, r.wakeOutbox, r.RunOutbox); done <- struct{}{} }()
 	go func() { r.reconcileLoop(ctx); done <- struct{}{} }()

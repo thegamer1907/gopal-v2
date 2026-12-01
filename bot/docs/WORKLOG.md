@@ -4,6 +4,49 @@ Newest entry on top. Each entry covers what was done, any decisions, what was ve
 
 ---
 
+## 2026-12-01 (later) — M8 built: webhooks, Caddy, backups (not deployed yet)
+**Decisions:**
+- **Host:** Oracle Cloud Always Free, upgraded to PAYG so idle instances aren't reclaimed. Google Cloud's e2-micro
+  was ruled out because its external IPv4 isn't free, and webhooks need one.
+- **Hostname:** no domain, so the IP on sslip.io.
+- **Bot token:** a new prod bot; the old token becomes the Mac's dev bot.
+- **Webhooks:** Telegram and GitHub both use webhooks in prod, as M8 planned. smee is dev-only.
+
+**Built:**
+- **`internal/webhook`:**
+  - `POST /tg/<path derived from the secret>`: checks `X-Telegram-Bot-Api-Secret-Token` in constant time; the
+    update goes into the inbox through `Runner.AcceptUpdate`; a storage error answers 500 so Telegram retries.
+  - `POST /gh`: checks `X-Hub-Signature-256` (HMAC), dedupes by delivery, and nudges the reconciler.
+  - `GET /healthz`: pings the database.
+- **Config:** `TELEGRAM_MODE` (polling | webhook), `PUBLIC_URL` (https only, Telegram's ports only),
+  `TELEGRAM_WEBHOOK_SECRET` (32–256 of `A-Za-z0-9_-`), `GITHUB_WEBHOOK_SECRET` (≥20 chars) and `LISTEN_ADDR`.
+- **Start-up:** `setWebhook` runs after the server listens, with pending updates kept and `allowed_updates` the
+  same as polling. `NoPolling` stops `getUpdates`.
+- **Prod setup:** `docker-compose.prod.yml` adds Caddy 2.10 (only the 3 routes, 10 MB body cap), a bot health
+  check, log rotation, and a daily backup container (`sqlite3 .backup` plus an integrity check, 14 days). New make
+  targets: `prod-up`, `prod-deploy`, `prod-status`, `prod-logs`, `prod-backup-pull`.
+- **Docs:** `docs/OPERATIONS.md`.
+
+**Tests (`go test -race ./...` green, `go vet` clean):**
+- **Webhook package:** good, missing and wrong Telegram secret; the wrong path; bad JSON; a store error (500);
+  GitHub good, missing, wrong-secret, non-hex, sha1, tampered-body and redelivery cases; an irrelevant event;
+  routes off without secrets; health; the path derivation.
+- **Config:** valid and invalid webhook settings.
+- **Telegram client:** the `setWebhook` request body.
+- **Runner:** `AcceptUpdate` dedupes, drops a body without an update_id, and Run never polls.
+
+**Smoke test** (the real binary against a fake Bot API on localhost):
+- `setWebhook` was sent with the derived URL, and `getUpdates` was never called.
+- `/healthz` 200; Telegram 403 without the secret and 200 with it (the update reached the allowlist); GitHub 204
+  signed and 401 bad.
+- The Caddyfile validates (`caddy validate`), the compose override validates, and the backup command made an
+  intact copy.
+
+**Not done yet:** the server itself (Harshit is signing up for Oracle), switching the GitHub App's webhook URL,
+the client starting the new bot, a restore drill on real backups, and the optional CI smoke workflow.
+
+---
+
 ## 2026-12-01 — Bundled requests: collect changes until "build it now"
 **Why:** each request costs a cold conversation, a Claude run, CI and a demo. Harshit wants one request to collect
 several small changes, asking "anything else, or shall I build?" after each one is clear, until someone says build.

@@ -68,3 +68,49 @@ func TestVoiceSettings(t *testing.T) {
 		t.Fatalf("want validation errors, got %v", err)
 	}
 }
+
+func base(extra map[string]string) map[string]string {
+	m := map[string]string{"TELEGRAM_BOT_TOKEN": "123:abc", "TELEGRAM_CLIENT_ID": "111", "TELEGRAM_ADMIN_ID": "222", "ANTHROPIC_API_KEY": "k"}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+const goodSecret = "0123456789abcdef0123456789abcdef_-AZ"
+
+func TestWebhookConfig(t *testing.T) {
+	// Default: polling, no HTTP server.
+	c, err := Load(env(base(nil)))
+	if err != nil || c.TelegramMode != "polling" || c.Webhooks() || c.ListenAddr != ":8080" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	c, err = Load(env(base(map[string]string{"TELEGRAM_MODE": "webhook", "PUBLIC_URL": "https://1-2-3-4.sslip.io/",
+		"TELEGRAM_WEBHOOK_SECRET": goodSecret, "GITHUB_WEBHOOK_SECRET": "abcdefghijklmnopqrstuvwxyz"})))
+	if err != nil || !c.Webhooks() || c.PublicURL != "https://1-2-3-4.sslip.io" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	// GitHub alone also runs the server (the dev bot can keep polling Telegram).
+	if c, err := Load(env(base(map[string]string{"GITHUB_WEBHOOK_SECRET": "abcdefghijklmnopqrstuvwxyz"}))); err != nil || !c.Webhooks() {
+		t.Fatalf("%+v %v", c, err)
+	}
+	bad := []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"TELEGRAM_MODE": "push"}, "TELEGRAM_MODE"},
+		{map[string]string{"TELEGRAM_MODE": "webhook", "TELEGRAM_WEBHOOK_SECRET": goodSecret}, "PUBLIC_URL must be https"},
+		{map[string]string{"TELEGRAM_MODE": "webhook", "PUBLIC_URL": "http://1-2-3-4.sslip.io", "TELEGRAM_WEBHOOK_SECRET": goodSecret}, "PUBLIC_URL must be https"},
+		{map[string]string{"TELEGRAM_MODE": "webhook", "PUBLIC_URL": "https://h.sslip.io/bot", "TELEGRAM_WEBHOOK_SECRET": goodSecret}, "PUBLIC_URL must be https"},
+		{map[string]string{"TELEGRAM_MODE": "webhook", "PUBLIC_URL": "https://h.sslip.io:9443", "TELEGRAM_WEBHOOK_SECRET": goodSecret}, "port must be"},
+		{map[string]string{"TELEGRAM_MODE": "webhook", "PUBLIC_URL": "https://h.sslip.io"}, "TELEGRAM_WEBHOOK_SECRET"},
+		{map[string]string{"TELEGRAM_MODE": "webhook", "PUBLIC_URL": "https://h.sslip.io", "TELEGRAM_WEBHOOK_SECRET": "short"}, "TELEGRAM_WEBHOOK_SECRET"},
+		{map[string]string{"TELEGRAM_MODE": "webhook", "PUBLIC_URL": "https://h.sslip.io", "TELEGRAM_WEBHOOK_SECRET": goodSecret + "!"}, "TELEGRAM_WEBHOOK_SECRET"},
+		{map[string]string{"GITHUB_WEBHOOK_SECRET": "short"}, "GITHUB_WEBHOOK_SECRET"},
+	}
+	for _, b := range bad {
+		if _, err := Load(env(base(b.env))); err == nil || !strings.Contains(err.Error(), b.want) {
+			t.Errorf("%v: got %v, want %q", b.env, err, b.want)
+		}
+	}
+}

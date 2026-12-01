@@ -589,6 +589,17 @@ Artifact: `GET /repos/{o}/{r}/actions/runs/{run}/artifacts?name=demo` → `GET �
   allowlisted actors are read, and they enter the agent as quoted data.
 
 ## 11. Deployment (dockerized from M1; hosting chosen at M8)
+**Decided 2026-12-01:** Oracle Cloud Always Free (Ampere A1, the account upgraded to Pay-As-You-Go so idle
+instances aren't reclaimed), with no domain: `<ip-with-dashes>.sslip.io` with a certificate from Caddy. There's a
+new **prod** Telegram bot; the old token stays as the Mac's dev bot.
+- **Webhooks:** Telegram uses `TELEGRAM_MODE=webhook`, with `secret_token` checked in constant time on a path
+  derived from it. GitHub posts to `/gh`, HMAC-checked, which replaces smee in prod.
+- **Backups:** a daily `sqlite3 .backup` into a volume, 14 days kept, pulled to the Mac with
+  `make prod-backup-pull`.
+- **Why not Google Cloud's e2-micro:** its external IPv4 isn't free, and webhooks need one.
+
+The runbook is in `docs/OPERATIONS.md`.
+
 Locally from M1: `docker compose up` runs the bot with long-polling (dev bot token) and a volume for
 SQLite + media, so the same image moves to any VPS unchanged. At M8, Docker Compose adds: `bot` (single static Go binary + ffmpeg, distroless/alpine) + `caddy` (auto-HTTPS) with
 two routes `/tg/<random>` and `/gh`. SQLite + media on a named volume; daily `sqlite3 .backup` →

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -41,7 +43,19 @@ type Config struct {
 	// without it the bot still checks GitHub every ReconcileEvery.
 	GitHubEventsURL string
 	ReconcileEvery  time.Duration
+
+	// Webhooks (M8). TelegramMode "polling" (default; dev on a laptop) or "webhook"
+	// (prod: Telegram posts to PublicURL + webhook.TelegramPath). A GitHubWebhookSecret
+	// turns on POST /gh. The HTTP server listens on ListenAddr when either is on.
+	TelegramMode          string
+	PublicURL             string // https://<host>, no trailing slash
+	TelegramWebhookSecret string // secret: never log
+	GitHubWebhookSecret   string // secret: never log
+	ListenAddr            string
 }
+
+// Webhooks reports whether the HTTP server should run.
+func (c Config) Webhooks() bool { return c.TelegramMode == "webhook" || c.GitHubWebhookSecret != "" }
 
 const (
 	DefaultModel   = "claude-sonnet-5-5"
@@ -67,6 +81,31 @@ func Load(getenv func(string) string) (Config, error) {
 		GitHubKeyPath:   strings.TrimSpace(getenv("GITHUB_APP_PRIVATE_KEY")),
 		GitHubRepo:      orDefault(getenv("GITHUB_REPO"), "thegamer1907/gopal-v2"),
 		GitHubEventsURL: strings.TrimSpace(getenv("GITHUB_EVENTS_URL")),
+
+		TelegramMode:          orDefault(getenv("TELEGRAM_MODE"), "polling"),
+		PublicURL:             strings.TrimRight(strings.TrimSpace(getenv("PUBLIC_URL")), "/"),
+		TelegramWebhookSecret: strings.TrimSpace(getenv("TELEGRAM_WEBHOOK_SECRET")),
+		GitHubWebhookSecret:   strings.TrimSpace(getenv("GITHUB_WEBHOOK_SECRET")),
+		ListenAddr:            orDefault(getenv("LISTEN_ADDR"), ":8080"),
+	}
+	switch c.TelegramMode {
+	case "polling":
+	case "webhook":
+		if u, err := url.Parse(c.PublicURL); err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") {
+			errs = append(errs, errors.New("PUBLIC_URL must be https://<host> (Telegram only posts to HTTPS) when TELEGRAM_MODE=webhook"))
+		} else if p := u.Port(); p != "" && p != "443" && p != "80" && p != "88" && p != "8443" {
+			errs = append(errs, errors.New("PUBLIC_URL's port must be 443, 80, 88 or 8443 (the only ones Telegram posts to)"))
+		}
+		// Telegram's secret_token: 1-256 of A-Z a-z 0-9 _ -. We also want it long enough
+		// that it can't be guessed.
+		if !secretRe.MatchString(c.TelegramWebhookSecret) {
+			errs = append(errs, errors.New("TELEGRAM_WEBHOOK_SECRET must be 32 to 256 characters of A-Z, a-z, 0-9, _ and - (e.g. openssl rand -hex 32)"))
+		}
+	default:
+		errs = append(errs, errors.New("TELEGRAM_MODE must be polling or webhook"))
+	}
+	if c.GitHubWebhookSecret != "" && len(c.GitHubWebhookSecret) < 20 {
+		errs = append(errs, errors.New("GITHUB_WEBHOOK_SECRET must be at least 20 characters (e.g. openssl rand -hex 32)"))
 	}
 	switch c.STTMode {
 	case "codemix", "transcribe", "translit", "verbatim":
@@ -137,6 +176,8 @@ func userID(getenv func(string) string, key string) (int64, error) {
 	}
 	return id, nil
 }
+
+var secretRe = regexp.MustCompile(`^[A-Za-z0-9_-]{32,256}$`)
 
 func orDefault(v, d string) string {
 	if strings.TrimSpace(v) == "" {
