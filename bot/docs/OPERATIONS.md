@@ -49,8 +49,9 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 git clone https://github.com/thegamer1907/gopal-v2.git ~/gopal-v2
 ```
 Copy `bot/.env` (with the prod values below) and `bot/secrets/github-app.pem` to `~/gopal-v2/bot/` with `scp`.
-Never commit them. Run `chmod 600` on both, then `sudo chown 10001:10001 secrets/github-app.pem`: the bot runs
-as UID 10001 in its container and must be able to read the key. Docker Desktop on the Mac hides this; Linux
+Never commit them. Run `chmod 600` on both, then `sudo chown 10001:10001 secrets/github-app.pem` and
+`chmod 711 secrets`. The bot runs as UID 10001 in its container, so it must own the key and be able to pass
+through the folder. 711 lets it reach the file without being able to list the folder. Docker Desktop on the Mac hides this; Linux
 doesn't. In the prod `.env`:
 - `TELEGRAM_BOT_TOKEN`: the prod token
 - `PUBLIC_HOST` and `PUBLIC_URL`

@@ -22,9 +22,9 @@ release on Windows.
 - **Bot:** one request now collects up to 5 changes. After each change is clear, the bot asks "aur kuch, ya ab
   banaun?" with ✅ / ➕ buttons. Details are in `bot/docs/WORKLOG.md` and `bot/DESIGN §7.4`. The bot is
   running it on the Mac (committed as `33110c8`).
-- **Bot M8 built (not deployed):** Telegram and GitHub webhooks, Caddy on `<ip>.sslip.io`, and daily backups.
-  Hosting is Oracle Always Free. The runbook is `bot/docs/OPERATIONS.md`, and `bot/docs/WORKLOG.md` has the
-  details.
+- **Bot M8 live:** the prod bot is @gopal_v2_assistant_bot, running on an Oracle Always Free VM at
+  `https://161-153-93-51.sslip.io`. It uses Telegram and GitHub webhooks, gets its image from CI (GHCR), and backs
+  up daily. The runbook is `bot/docs/OPERATIONS.md`; `bot/docs/WORKLOG.md` has the bring-up steps.
 - **`claude.yml`** (pushed): the PR is always opened; the checks run as `npm --prefix …`; blocked commands are
   logged; the model is Opus; and the PR title and body are checked on label runs (DECISIONS 2026-12-01). Issue #6
   became PR #7, which was merged.

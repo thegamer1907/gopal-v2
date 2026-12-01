@@ -4,6 +4,54 @@ Newest entry on top. Each entry covers what was done, any decisions, what was ve
 
 ---
 
+## 2026-12-01 (evening) — M8 live on Oracle Cloud
+**Server:** Oracle Always Free **VM.Standard.E2.1.Micro** (x86, 1 GB RAM plus 2 GB swap, Ubuntu 24.04), because
+A1 was out of capacity (Harshit may move to A1 later; the image is multi-arch).
+- **Address:** `161.153.93.51`, reached on the Mac as `ssh gopal-prod` (`~/.ssh/config`, key at
+  `~/.ssh/gopal-oracle.key`).
+- **Network:** a wizard-made VCN with a public subnet; the security list allows 22, 80 and 443. The VM's iptables
+  allow 80/443, with the rule placed **before** Oracle's REJECT, and the rules are saved.
+- **Hardening:** rpcbind is disabled, so only 22, 80 and 443 listen. Password SSH is off, and unattended security
+  upgrades are on.
+
+**Image built in CI, not on the server:** compiling on the E2.1.Micro took 15+ minutes and heavy swap.
+- **Workflow:** `.github/workflows/bot-image.yml` runs the bot's tests, then pushes
+  `ghcr.io/thegamer1907/gopal-bot:main` and `:sha-<commit>` for amd64 and arm64.
+- **Speed:** the Dockerfile cross-compiles with `$BUILDPLATFORM`/`$TARGETARCH`. The first run took about 7
+  minutes.
+- **Deploy and rollback:** `make prod-up` pulls the image, and `BOT_TAG=sha-…` rolls back.
+- **Visibility:** the package came out public (it's linked to the public repo), so the server pulls without
+  logging in.
+
+**Bring-up, step by step:**
+1. **Token:** `getMe` confirmed the prod token (@gopal_v2_assistant_bot); Harshit pasted it into the server's
+   `.env` himself.
+2. **Certificate:** Caddy got a Let's Encrypt certificate for `161-153-93-51.sslip.io` with http-01; 7
+   validation fetches from different regions. It's valid until 1 Mar 2027 and auto-renews.
+3. **Bot start:** the first start crash-looped with "permission denied" on the App key, because `secrets/` was
+   700. The fix is `chmod 711 secrets` (the key file is 600 and owned by UID 10001), now in the runbook. After
+   that, `getWebhookInfo` showed our URL with no errors, and Harshit's test message was answered (Caddy logged
+   `POST /tg/…` from Telegram's 91.108.x.x → 200).
+4. **GitHub:** the App's webhook URL now points at `/gh` with the secret. Verified by a redelivery through the
+   API: 204 on both GitHub's side and Caddy's.
+
+**The prod `.env`:**
+- **Copied from the Mac:** the Anthropic and Sarvam keys, the App ID and the two Telegram user IDs, piped over SSH.
+- **Generated on the server:** both webhook secrets.
+- **Left out:** `GITHUB_EVENTS_URL` (smee is no longer used in prod).
+
+**Dev bot (Mac):** it keeps the old token. Harshit chose to rely on its 2-minute GitHub check rather than add a
+repo webhook. Remove `GITHUB_EVENTS_URL` from the Mac's `.env` at its next restart.
+
+**Open:**
+- the client presses Start on @gopal_v2_assistant_bot
+- **no spending cap yet** (M7): set a monthly limit in the Anthropic console until then
+- a restore drill, and the first `make prod-backup-pull`
+- confirm the Oracle account is on PAYG (idle reclamation)
+- moving to A1 later is optional
+
+---
+
 ## 2026-12-01 (later) — M8 built: webhooks, Caddy, backups (not deployed yet)
 **Decisions:**
 - **Host:** Oracle Cloud Always Free, upgraded to PAYG so idle instances aren't reclaimed. Google Cloud's e2-micro

@@ -100,12 +100,14 @@ the polite client message + admin alert.
 **Tests:** every admin command role-gated; pause blocks outbox GitHub effects but not Telegram;
 budget math; timers fire once (dedupe key).
 
-## M8 — Deploy 🔨 built 2026-12-01 (host: Oracle Cloud Always Free + PAYG, sslip.io; not deployed yet, see OPERATIONS.md)
+## M8 — Deploy ✅ live 2026-12-01 (Oracle Always Free E2.1.Micro, https://161-153-93-51.sslip.io, @gopal_v2_assistant_bot; see OPERATIONS.md)
 **Done:** the webhook server (`internal/webhook`, `/tg/<derived path>`, `/gh`, `/healthz`), `TELEGRAM_MODE` and
 `setWebhook` on start, the prod compose override (Caddy, health check, daily backup), the make targets and
 `docs/OPERATIONS.md`. Tests: signatures good/bad/missing, config validation, `setWebhook`, and the webhook path into
-the inbox. Smoke-tested locally against a fake Bot API. **Left:** the real server, the GitHub App webhook switch,
-the client on the new prod bot, a restore drill, and the optional CI smoke workflow.
+the inbox. Smoke-tested locally against a fake Bot API. **Live (2026-12-01):** the image is built by CI and pulled from GHCR, Caddy has a Let's Encrypt certificate, the
+Telegram webhook works (the admin's test message was answered), and the GitHub App webhook is verified by a
+redelivery (204). **Left:** the client presses Start on the new bot, a restore drill, the first off-box backup
+pull, and M7's spending cap.
 **Build:** add Caddy to the existing `docker-compose.yml` (a prod override file), Caddyfile with the two
 routes, `setWebhook` on start (prod token), health check, daily SQLite backup + restore drill,
 `docs/OPERATIONS.md` runbook (rotate secrets, restore backup, re-point webhooks, read logs, common
