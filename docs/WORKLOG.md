@@ -12,6 +12,8 @@ status, for View and Download Excel; unknown numbers show an error and disable b
 (+ `salesReport.test.ts`); validation shared with the Delivered Orders selector (`deliveryNoRangeErrors`).
 `DeliveryNoCombobox` takes an optional `testId`. Demo `e2e/demos/issue-8.mjs`. Docs: FEATURES, DECISIONS, UI.
 DATA_MODEL unchanged (no schema change). Vitest, the frontend build and Go vet/tests pass. Not run in the live app.
+CI fix: the `issue-4.mjs` regression demo was flaky. Picking an item prefills Rate from the rate history
+asynchronously, which could overwrite the `fill('1')` with 7.5 (above cost). The script now waits for the 7.5 prefill.
 **Next steps:** check the CI demo shots; Harshit checks a real Download Excel (native Save dialog) by hand.
 
 ---

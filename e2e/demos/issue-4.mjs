@@ -11,6 +11,10 @@ export const screens = [
             await page.getByRole('button', {name: /^Masala Peanuts 200g/}).click();
             const row = page.getByTestId('order-line-0');
             const rate = page.getByTestId('order-rate-0');
+            // Picking the item fetches its rate history and then prefills Rate with this
+            // customer's last rate (7.5 in the seed), overwriting anything typed before it
+            // lands. Wait for it, or a fast fill('1') below gets replaced by 7.5 (above cost).
+            await expect(rate).toHaveValue('7.5');
             // Far above any Final Rate: no border.
             await rate.fill('1000');
             await expect(row).not.toHaveAttribute('data-below-cost', 'true');
