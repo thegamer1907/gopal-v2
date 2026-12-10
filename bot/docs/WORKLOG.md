@@ -4,6 +4,30 @@ Newest entry on top. Each entry covers what was done, any decisions, what was ve
 
 ---
 
+## 2026-12-09 — Prod's request #1 took over dev's old issue #1 (fixed)
+- **What Dad saw:** his first real request ("Add Delivery # range filter to Sales Report") was told "issue
+  created, PR created", but nothing new appeared on GitHub, and the numbers were wrong.
+- **Cause:** the prod database started fresh, so his request was **#1**. The issue job's crash-safety look-up
+  searched for the hidden marker `gopal-bot:request=1`, found the dev bot's closed **issue #1** (30 Nov), and reused
+  it. Reconcile then found PR #2 (merged) as its PR, saw it merged, and the "merged by hand" path started a release:
+  it set `merge_sha` and tag `v0.15.4` on the request, and creating the tag failed with **403**. Nothing was created
+  or changed on GitHub: issue #1 already had both labels, so the Claude action didn't run.
+- **Why the 403 (likely):** the tag pointed at PR #2's old merge commit, whose workflow files differ from `main`,
+  and the App has no `workflows` permission. The App still has contents:write and there are no tag rulesets.
+  Real releases tag the latest merge on `main` (as v0.15.2 did), so they're unaffected.
+- **Fix:** migration 14 stores a random `instance_id` per database in `settings`, and the marker is now
+  `<!-- gopal-bot:db=<instance_id> request=N `, so another database's issues (or any old-style marker) are never
+  reused. Tests: `TestIssueFromAnotherDatabaseIsNotReused` (fails before the fix: old marker and another
+  database's ID, same request number) and `TestMigration14InstanceID` (an existing DB gets an ID and keeps its rows,
+  the ID survives a reopen, two DBs differ). `TestMigration13KeepsConfirmations` now builds the "before" schema
+  with migrations up to 12 by ID instead of dropping the last one, since 13 is no longer last. The golden issue
+  bodies changed only in the marker line.
+- **Prod data:** the bot was stopped while the fix was built. Request #1's wrong issue, PR, head, merge and tag
+  fields were cleared after a database copy, and a fresh issue job was queued for it, so Dad doesn't have to
+  confirm again (he already tapped ✅ on that spec).
+- **Noticed, not fixed:** two voice notes in a row get one combined answer, then the second one logs
+  `outbox effect dead … no user message to answer`. Harmless noise.
+
 ## 2026-12-01 (night) — Prod moved to an Ampere A1 VM
 - **New server:** A1 capacity freed up, so prod now runs on **VM.Standard.A1.Flex** (aarch64, 1 OCPU, 6 GB, no
   swap) at **129.146.163.174** → `https://129-146-163-174.sslip.io`. `ssh gopal-prod` now points there. Harshit

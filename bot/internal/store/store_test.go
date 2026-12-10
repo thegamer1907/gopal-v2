@@ -262,7 +262,7 @@ func TestMigration13KeepsConfirmations(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := migrations
-	migrations = all[:len(all)-1] // up to 12
+	migrations = migrationsUpTo(all, 12)
 	if migrations[len(migrations)-1].id != 12 {
 		t.Fatalf("expected migration 12 last, got %d", migrations[len(migrations)-1].id)
 	}
@@ -304,5 +304,70 @@ func TestMigration13KeepsConfirmations(t *testing.T) {
 	}
 	if err := q.AddConfirmation(ctx, Confirmation{Token: "tokD", RequestID: 1, Kind: "bogus", BoundTo: "1", ExpiresAt: time.UnixMilli(2000)}); err == nil {
 		t.Fatal("kind CHECK lost in the rebuild")
+	}
+}
+
+// migrationsUpTo is the migrations list as a database built before migration id+1 had it.
+func migrationsUpTo(all []migration, id int) []migration {
+	var out []migration
+	for _, m := range all {
+		if m.id <= id {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// Migration 14 gives every database its own instance ID: an existing database gets one
+// and keeps its rows, the ID survives a reopen, and two databases never share one.
+func TestMigration14InstanceID(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bot.db")
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := migrations
+	migrations = migrationsUpTo(all, 13)
+	err = migrate(ctx, db)
+	migrations = all
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES ('other', 'kept')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.Q().InstanceID(ctx)
+	if err != nil || len(id) != 12 {
+		t.Fatalf("instance id %q %v", id, err)
+	}
+	if v, ok, _ := s.Q().Setting(ctx, "other"); !ok || v != "kept" {
+		t.Fatalf("settings row lost: %q %v", v, ok)
+	}
+	s.Close()
+
+	s, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := s.Q().InstanceID(ctx)
+	s.Close()
+	if again != id {
+		t.Fatalf("instance id changed on reopen: %q → %q", id, again)
+	}
+
+	other, err := Open(ctx, filepath.Join(t.TempDir(), "other.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if oid, _ := other.Q().InstanceID(ctx); oid == id {
+		t.Fatalf("two databases share instance id %q", id)
 	}
 }

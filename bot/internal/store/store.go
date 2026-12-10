@@ -473,6 +473,16 @@ func (q *Q) Setting(ctx context.Context, key string) (string, bool, error) {
 	return v, err == nil, err
 }
 
+// InstanceID is this database's random ID (migration 14), used to tell this bot's
+// GitHub issues apart from those of a bot with another database.
+func (q *Q) InstanceID(ctx context.Context) (string, error) {
+	v, ok, err := q.Setting(ctx, "instance_id")
+	if err == nil && (!ok || v == "") {
+		err = errors.New("instance_id missing from settings (migration 14)")
+	}
+	return v, err
+}
+
 func (q *Q) SetSetting(ctx context.Context, key, value string) error {
 	_, err := q.ex.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?,?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)

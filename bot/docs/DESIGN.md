@@ -328,6 +328,7 @@ llm_usage(id PK, at, model, route, request_id NULL, input_tokens, output_tokens,
           cache_read, cache_write, cost_usd_est, anthropic_request_id)
 
 settings(key PK, value)   -- paused, daily token budget, tts speaker, etc.
+                          -- instance_id: random per database (migration 14), in every issue marker
 ```
 
 ## 7. Request lifecycle
@@ -498,11 +499,14 @@ of them in this one pull request, with one demo script that shows each of them."
 ### From the photos sent (described in words; photos aren't uploaded because this repo is public)
 …
 
-<!-- gopal-bot:request=12 spec=3 -->
+<!-- gopal-bot:db=a1b2c3d4e5f6 request=12 spec=3 -->
 ```
 Title: `[bot] <title>`. Labels: `from-client` and `ready-for-claude`, both in the create call. Adding the second
 one a second later made GitHub log and send it twice, which started Claude twice (issues #1 and #4). Both labels are created if missing. Crash-safe: before creating,
-the job looks for an issue labelled `from-client` whose body contains `<!-- gopal-bot:request=12 `.
+the job looks for an issue labelled `from-client` whose body contains `<!-- gopal-bot:db=<instance_id> request=12 `.
+The `db=` part is the database's own random ID (`settings.instance_id`). Request numbers restart at 1 in every
+database, and with the number alone prod's request #1 took over the dev bot's closed issue #1 and its merged
+PR #2 (2026-12-09). Issues made before this fix carry the old marker and are never reused.
 
 ### 8.5 Demo detection
 **Built 2026-11-30 (M6 step 3, `runner/reconcile.go`, `runner/buildjobs.go`, `internal/demo`, `internal/ghevents`):**
@@ -571,7 +575,7 @@ Artifact: `GET /repos/{o}/{r}/actions/runs/{run}/artifacts?name=demo` → `GET �
 | Claude API error / refusal / iteration cap | short apology to client, admin note with request id |
 | Missed GitHub webhook | reconciler polls active request every 5 min (PR, labels, runs, comments, release) and synthesizes the same events (dedupe key = object id + updated_at) |
 | Duplicate webhook / Telegram retry | inbox `dedupe_key` UNIQUE |
-| Process crash mid-effect | outbox idempotency keys; GitHub creates guarded by look-ups (issue body marker `gopal-bot:request=N`) |
+| Process crash mid-effect | outbox idempotency keys; GitHub creates guarded by look-ups (issue body marker `gopal-bot:db=<instance_id> request=N`) |
 | Spec changed after button shown | token bound to spec version → tap rejected: "Ye purana tha, naya wala dekhiye" |
 | Something pushed after demo | ship token bound to SHA → rejected; new demo follows |
 | Release build fails | stalled + admin; nothing auto-retried (tags are not reused) |

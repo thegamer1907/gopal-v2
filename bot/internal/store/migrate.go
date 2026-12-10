@@ -213,6 +213,11 @@ var migrations = []migration{
 	DROP TABLE confirmations;
 	ALTER TABLE confirmations_new RENAME TO confirmations;
 	CREATE INDEX confirmations_request ON confirmations(request_id);`},
+	// A random ID per database, put in the hidden marker of every GitHub issue the bot
+	// creates. Request numbers restart at 1 in each database (dev on the Mac, prod on the
+	// server), so a marker with only the number let prod's request #1 "find" dev's old
+	// issue #1 and its merged PR (2026-12-09). INSERT OR IGNORE keeps an existing ID.
+	{14, `INSERT OR IGNORE INTO settings(key, value) VALUES ('instance_id', lower(hex(randomblob(6))));`},
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {

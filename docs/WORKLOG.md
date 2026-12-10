@@ -6,6 +6,10 @@ reads the top entry first.
 
 ---
 
+## 2026-12-09 — gopal-bot: prod request reused dev's issue #1 (fixed)
+Bot-only fix (per-database ID in the issue marker, migration 14 in the bot's own database). Details in
+`bot/docs/WORKLOG.md`. No change to the app.
+
 ## 2026-12-01 — Update prompt on launch (issue #6)
 **Did:** `components/UpdatePrompt.tsx` (in `App.tsx`) runs `CheckForUpdate` once on launch and shows a dialog
 (version, notes, Download & Install, Remind me later) only when a newer release exists. Shared logic is in

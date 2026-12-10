@@ -1192,7 +1192,7 @@ func TestRequestReadbackTapCreatesIssue(t *testing.T) {
 	if req.State != "building" || req.IssueNumber != 100 || req.IssueURL == "" {
 		t.Fatalf("request %+v", req)
 	}
-	if gh.creates != 1 || !strings.Contains(gh.issues[0].Body, "<!-- gopal-bot:request=1 spec=1 -->") ||
+	if gh.creates != 1 || !strings.Contains(gh.issues[0].Body, "<!-- gopal-bot:db="+e.instance()+" request=1 spec=1 -->") ||
 		len(gh.created) != 1 || strings.Join(gh.created[0], ",") != "from-client,ready-for-claude" || len(gh.labels[100]) != 0 ||
 		strings.Join(gh.ensured, ",") != "from-client,ready-for-claude" {
 		t.Fatalf("github %+v labels %v ensured %v", gh.issues, gh.labels, gh.ensured)
@@ -1293,6 +1293,16 @@ func TestQueueThenDoneStartsNext(t *testing.T) {
 	}
 }
 
+// instance is the test database's instance ID (migration 14).
+func (e *env) instance() string {
+	e.t.Helper()
+	id, err := e.s.Q().InstanceID(context.Background())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
 func slicesContain(xs []string, s string) bool {
 	for _, x := range xs {
 		if x == s {
@@ -1305,7 +1315,7 @@ func slicesContain(xs []string, s string) bool {
 func TestIssueCreationIsIdempotent(t *testing.T) {
 	e := newEnv(t)
 	// The issue was created before a crash, but its number was never recorded.
-	gh := &fakeIssues{issues: []github.Issue{{Number: 42, URL: "u42", Body: "x\n<!-- gopal-bot:request=1 spec=1 -->"}}}
+	gh := &fakeIssues{issues: []github.Issue{{Number: 42, URL: "u42", Body: "x\n<!-- gopal-bot:db=" + e.instance() + " request=1 spec=1 -->"}}}
 	r := e.requestRunner(gh)
 	e.proposeAsClient(r, 1, "kaam")
 	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, clientID, clientID, 5001, e.buttonData("✅"))}}
@@ -1313,6 +1323,26 @@ func TestIssueCreationIsIdempotent(t *testing.T) {
 	req, _ := e.s.Q().RequestByID(context.Background(), 1)
 	if gh.creates != 0 || req.IssueNumber != 42 || strings.Join(gh.labels[42], ",") != "ready-for-claude" {
 		t.Fatalf("creates=%d req=%+v labels=%v", gh.creates, req, gh.labels)
+	}
+}
+
+// Request numbers restart at 1 in every database. Prod's first request must not take over
+// an issue another bot (the Mac dev bot) made for its own request #1, whether that issue
+// has the old marker without a database ID or another database's ID (2026-12-09: prod's
+// request #1 reported dev's closed issue #1 and merged PR #2 as its own).
+func TestIssueFromAnotherDatabaseIsNotReused(t *testing.T) {
+	e := newEnv(t)
+	gh := &fakeIssues{issues: []github.Issue{
+		{Number: 1, URL: "u1", Body: "old\n<!-- gopal-bot:request=1 spec=1 -->"},
+		{Number: 9, URL: "u9", Body: "dev\n<!-- gopal-bot:db=0123456789ab request=1 spec=1 -->"},
+	}}
+	r := e.requestRunner(gh)
+	e.proposeAsClient(r, 1, "kaam")
+	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, clientID, clientID, 5001, e.buttonData("✅"))}}
+	e.cycle(r)
+	req, _ := e.s.Q().RequestByID(context.Background(), 1)
+	if gh.creates != 1 || req.IssueNumber == 1 || req.IssueNumber == 9 || req.IssueNumber == 0 {
+		t.Fatalf("creates=%d issue=%d: must create its own issue", gh.creates, req.IssueNumber)
 	}
 }
 
@@ -1379,7 +1409,7 @@ func TestVoiceProposalNeedsDevanagariAndIsSpoken(t *testing.T) {
 }
 
 func TestIssueBodyGolden(t *testing.T) {
-	got := IssueBody(12, 3, "the client", lifecycle.Spec{Changes: []lifecycle.Change{{
+	got := IssueBody("a1b2c3d4e5f6", 12, 3, "the client", lifecycle.Spec{Changes: []lifecycle.Change{{
 		Title: "T", Problem: "Total is hard to read", DesiredBehavior: "Bold total row",
 		AcceptanceCriteria: []string{"Total row is bold", "Other rows unchanged"}, OutOfScope: []string{"PDF export"},
 		ClientQuotes: []string{"total mota karo", "baaki same"}, PhotoNotes: "A paper bill with the total in a box.",
@@ -1405,7 +1435,7 @@ func TestIssueBodyGolden(t *testing.T) {
 ### From the photos sent (described in words; photos aren't uploaded because this repo is public)
 A paper bill with the total in a box.
 
-<!-- gopal-bot:request=12 spec=3 -->
+<!-- gopal-bot:db=a1b2c3d4e5f6 request=12 spec=3 -->
 `
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
@@ -1475,7 +1505,7 @@ func TestBundleMoreTapAddsSecondChange(t *testing.T) {
 	body := gh.issues[0].Body
 	for _, want := range []string{"# [bot] Bold total row on Sales Report (+1 more)\n", "This request bundles 2 changes.",
 		"### Change 1: Bold total row on Sales Report", "### Change 2: Wider Item column on Add Order",
-		"- [ ] Long item names fit on Add Order", "> item wala column bada karo", "<!-- gopal-bot:request=1 spec=2 -->"} {
+		"- [ ] Long item names fit on Add Order", "> item wala column bada karo", "<!-- gopal-bot:db=" + e.instance() + " request=1 spec=2 -->"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("issue body lacks %q:\n%s", want, body)
 		}
@@ -1491,7 +1521,7 @@ func TestReadbackRowsWithoutMore(t *testing.T) {
 }
 
 func TestIssueBodyGoldenBundle(t *testing.T) {
-	got := IssueBody(7, 4, "the client", lifecycle.Spec{Changes: []lifecycle.Change{
+	got := IssueBody("a1b2c3d4e5f6", 7, 4, "the client", lifecycle.Spec{Changes: []lifecycle.Change{
 		{Title: "Bold total", DesiredBehavior: "Bold total row", AcceptanceCriteria: []string{"Total row is bold"}, ClientQuotes: []string{"mota karo"}},
 		{Title: "Wider Item column", Problem: "Names are cut off", DesiredBehavior: "Wider Item column on Add Order",
 			AcceptanceCriteria: []string{"Long names fit"}, OutOfScope: []string{"Other screens"}, PhotoNotes: "A screenshot of Add Order."},
@@ -1525,7 +1555,7 @@ This request bundles 2 changes. Build all of them in this one pull request, with
 #### From the photos sent (described in words; photos aren't uploaded because this repo is public)
 A screenshot of Add Order.
 
-<!-- gopal-bot:request=7 spec=4 -->
+<!-- gopal-bot:db=a1b2c3d4e5f6 request=7 spec=4 -->
 `
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)

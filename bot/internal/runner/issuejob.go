@@ -40,9 +40,12 @@ var (
 	labelReady      = github.Label{Name: "ready-for-claude", Color: "7057ff", Description: "Confirmed spec: Claude Code builds it (claude.yml)"}
 )
 
-// issueMarker is the idempotency key in the issue body. The trailing space keeps
-// request=1 from matching request=12.
-func issueMarker(id int64) string { return fmt.Sprintf("<!-- gopal-bot:request=%d ", id) }
+// issueMarker is the idempotency key in the issue body. The database's instance ID
+// keeps another bot's request with the same number (dev vs prod) from matching, and
+// the trailing space keeps request=1 from matching request=12.
+func issueMarker(instance string, id int64) string {
+	return fmt.Sprintf("<!-- gopal-bot:db=%s request=%d ", instance, id)
+}
 
 func (r *Runner) createIssue(ctx context.Context, it store.OutboxItem) outcome {
 	var job IssueJob
@@ -69,7 +72,11 @@ func (r *Runner) createIssue(ctx context.Context, it store.OutboxItem) outcome {
 	if u, err := q.UserByID(ctx, req.CreatedBy); err == nil && u.Role == "admin" {
 		from = "Harshit"
 	}
-	body := IssueBody(req.ID, req.SpecVersion, from, spec)
+	instance, err := q.InstanceID(ctx)
+	if err != nil {
+		return outcome{err: err, permanent: true}
+	}
+	body := IssueBody(instance, req.ID, req.SpecVersion, from, spec)
 
 	if r.GitHub == nil {
 		// Not configured yet: hand the spec to the admin so nothing is lost.
@@ -94,7 +101,7 @@ func (r *Runner) createIssue(ctx context.Context, it store.OutboxItem) outcome {
 			return fail(fmt.Errorf("ensure label %s: %w", l.Name, err))
 		}
 	}
-	is, found, err := r.GitHub.FindIssue(ctx, labelFromClient.Name, issueMarker(req.ID))
+	is, found, err := r.GitHub.FindIssue(ctx, labelFromClient.Name, issueMarker(instance, req.ID))
 	if err != nil {
 		return fail(fmt.Errorf("look up existing issue: %w", err))
 	}
@@ -130,7 +137,7 @@ func (r *Runner) createIssue(ctx context.Context, it store.OutboxItem) outcome {
 // IssueBody renders the English spec (DESIGN §8.4). Photos are described, never
 // uploaded: the repository is public. A one-change request keeps the original layout;
 // a bundle gets one numbered section per change, all to be built in the same PR.
-func IssueBody(id int64, version int, from string, s lifecycle.Spec) string {
+func IssueBody(instance string, id int64, version int, from string, s lifecycle.Spec) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Request #%d (from %s via gopal-bot, spec v%d)\n\n", id, from, version)
 	if len(s.Changes) == 1 {
@@ -142,7 +149,7 @@ func IssueBody(id int64, version int, from string, s lifecycle.Spec) string {
 			writeChange(&b, "####", from, c)
 		}
 	}
-	fmt.Fprintf(&b, "\n%sspec=%d -->\n", issueMarker(id), version)
+	fmt.Fprintf(&b, "\n%sspec=%d -->\n", issueMarker(instance, id), version)
 	return b.String()
 }
 
