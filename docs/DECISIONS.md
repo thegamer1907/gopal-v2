@@ -1481,3 +1481,17 @@ have to re-litigate.
   - **Allowlist:** adds `node --check` and `npm --prefix e2e test`, two of the commands blocked on issue #6.
   - **Quote fix:** the `--append-system-prompt` string never had its closing quote. The action's parser read to
     the end of the block anyway. It's closed now.
+
+### 2026-12-10 — Sales Report: Delivery # range filter (issue #8)
+- **What:** Reports → Sales Report gets a Delivery # From / To pair (blank = open-ended), reusing
+  `DeliveryNoCombobox` and the Delivered Orders cards' validation (now shared as `deliveryNoRangeErrors` in
+  `lib/deliveredOrders.ts`). Filtering, labels and the filename moved from `Reports.tsx` into `lib/salesReport.ts`
+  (`filterSalesReportOrders`, `salesReportFilename`), which both View and Download Excel use.
+- **AND, not a mode toggle:** the spec asks for the selector style of Print Delivered Orders, but also that the date
+  range and delivery status keep working together with it. So there is no By date / By delivery no. switch here; the
+  From / To boxes sit under the status and date filters and all three always apply.
+- **Pending orders:** they have no Delivery #, so once either end is set they never match (even with only "To").
+  With both ends blank the filter is off and pending orders show as before.
+- **Invalid range:** an unknown number or From after To shows the same field errors as the Delivered Orders
+  selector, the preview says "Fix the delivery numbers above." and View / Download Excel are disabled.
+- **No Go or schema change:** the Excel writer just lays out the rows it is given.

@@ -45,10 +45,16 @@ export function isKnownDeliveryNo(text: string, options: number[]): boolean {
 // or '' when the selection is usable. Date mode has nothing to validate.
 export function selectionErrors(sel: DeliveredSelection, options: number[]): {from: string; to: string} {
     if (sel.mode !== 'number') return {from: '', to: ''};
+    return deliveryNoRangeErrors(sel.from, sel.to, options);
+}
+
+// Errors for a From/To delivery-number pair (each blank-or-known, and From <= To). Shared by
+// the Delivered Orders selector and the Sales Report's Delivery # filter.
+export function deliveryNoRangeErrors(from: string, to: string, options: number[]): {from: string; to: string} {
     const errors = {from: '', to: ''};
-    if (!isKnownDeliveryNo(sel.from, options)) errors.from = 'No such delivery number';
-    if (!isKnownDeliveryNo(sel.to, options)) errors.to = 'No such delivery number';
-    if (!errors.from && !errors.to && sel.from.trim() && sel.to.trim() && Number(sel.from) > Number(sel.to)) {
+    if (!isKnownDeliveryNo(from, options)) errors.from = 'No such delivery number';
+    if (!isKnownDeliveryNo(to, options)) errors.to = 'No such delivery number';
+    if (!errors.from && !errors.to && from.trim() && to.trim() && Number(from) > Number(to)) {
         errors.to = 'End is before start';
     }
     return errors;

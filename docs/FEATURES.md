@@ -8,6 +8,7 @@ spec (what it does, key behaviors). Move items between sections as work progress
 
 ## Shipped
 
+_Done (2026-12-10, unreleased): **Sales Report: Delivery # range** (issue #8) — Reports → Sales Report gets a Delivery # From / To pair (same type-or-pick boxes as the Delivered Orders cards; blank = open-ended). It is AND-ed with the date range and delivery status, applies to View and Download Excel, and an unknown number (or From after To) shows an error and disables both buttons. Frontend-only. See DECISIONS._
 _Shipped (2026-11-26, v0.15.0): **Sales Report** — the Order Report is renamed Sales Report and gets a Company column (before Item) on screen and in the Excel; the two Delivered Orders reports are unchanged. See DECISIONS._
 _Changed (2026-11-27): Sales Report column order — Delivery #, Date, Customer, City, Qty, Item, Pack Size, Rate, Final Amount, Company, GST %, HSN, Delivered? (screen + Excel)._
 _Shipped (2026-11-26, v0.15.0): **Add Purchase Bill: Last Final Rate + history** — a Last Final Rate column (the item's final rate last time it was bought) with an "i" button listing every earlier purchase (date, bill no., final rate, ▲▼ change). Frontend-only. See DECISIONS._

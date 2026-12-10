@@ -14,9 +14,10 @@ interface Props {
     placeholder: string;
     error?: string;
     id?: string;
+    testId?: string; // data-testid on the input (demo scripts)
 }
 
-export function DeliveryNoCombobox({options, value, onChange, placeholder, error, id}: Props) {
+export function DeliveryNoCombobox({options, value, onChange, placeholder, error, id, testId}: Props) {
     const [open, setOpen] = useState(false);
     const blurTimer = useRef<number | undefined>(undefined);
 
@@ -27,6 +28,7 @@ export function DeliveryNoCombobox({options, value, onChange, placeholder, error
         <div className="relative">
             <Input
                 id={id}
+                data-testid={testId}
                 inputMode="numeric"
                 placeholder={placeholder}
                 autoComplete="off"

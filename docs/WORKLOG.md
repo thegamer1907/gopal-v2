@@ -6,6 +6,16 @@ reads the top entry first.
 
 ---
 
+## 2026-12-10 — Sales Report: Delivery # range filter (issue #8)
+**Did:** Reports → Sales Report has a Delivery # From / To pair (blank = open-ended), AND-ed with the date range and
+status, for View and Download Excel; unknown numbers show an error and disable both. Logic in `lib/salesReport.ts`
+(+ `salesReport.test.ts`); validation shared with the Delivered Orders selector (`deliveryNoRangeErrors`).
+`DeliveryNoCombobox` takes an optional `testId`. Demo `e2e/demos/issue-8.mjs`. Docs: FEATURES, DECISIONS, UI.
+DATA_MODEL unchanged (no schema change). Vitest, the frontend build and Go vet/tests pass. Not run in the live app.
+**Next steps:** check the CI demo shots; Harshit checks a real Download Excel (native Save dialog) by hand.
+
+---
+
 ## 2026-12-09 — gopal-bot: prod request reused dev's issue #1 (fixed)
 Bot-only fix (per-database ID in the issue marker, migration 14 in the bot's own database). Details in
 `bot/docs/WORKLOG.md`. No change to the app.

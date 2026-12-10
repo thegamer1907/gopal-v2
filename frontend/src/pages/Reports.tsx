@@ -20,6 +20,7 @@ import {Calendar} from '@/components/ui/calendar';
 import {Select, SelectContent, SelectItem, SelectTrigger, SelectValue} from '@/components/ui/select';
 import {DateRangeFilter} from '@/components/DateRangeFilter';
 import {DeliveredOrderSelector} from '@/components/DeliveredOrderSelector';
+import {DeliveryNoCombobox} from '@/components/DeliveryNoCombobox';
 import {DeliveredOrdersPdfPreview} from '@/components/DeliveredOrdersPdfPreview';
 import {ReportTable} from '@/components/ReportTable';
 import {ReportView} from '@/components/ReportView';
@@ -37,6 +38,17 @@ import {calcLine, fmt} from '@/lib/purchaseBill';
 import {computeStockRows} from '@/lib/stockReport';
 import {orderReportColumns, purchaseSummaryColumns, stockReportColumns} from '@/lib/reportColumns';
 import {calcOrderLine, effectivePackSize, orderExportFilename, toOrderExportData} from '@/lib/salesOrder';
+import {
+    deliveryFilterLabel,
+    deliveryNoRangeLabel,
+    emptySalesReportFilter,
+    filterSalesReportOrders,
+    salesReportErrors,
+    salesReportFilename,
+    salesReportValid,
+    type DeliveryFilter,
+    type SalesReportFilter,
+} from '@/lib/salesReport';
 import {cn} from '@/lib/utils';
 
 // Reports (/reports) — a list of downloadable reports, one row per report; clicking a row
@@ -120,19 +132,8 @@ function stockFilenameFor(asOfDate: string): string {
 }
 
 // --- Sales Report (the Order Report's UI name; identifiers keep the "order" naming) ---
-
-type DeliveryFilter = 'all' | 'delivered' | 'pending';
-
-const deliveryFilterLabel: Record<DeliveryFilter, string> = {
-    all: 'All orders',
-    delivered: 'Delivered only',
-    pending: 'Pending only',
-};
-
-function matchesDelivery(order: db.SalesOrder, filter: DeliveryFilter): boolean {
-    if (filter === 'all') return true;
-    return filter === 'delivered' ? order.delivered : !order.delivered;
-}
+// Filtering (date range, delivery status, Delivery # range) and the filename live in
+// @/lib/salesReport.
 
 function toOrderReportRows(orders: db.SalesOrder[], items: db.Item[]): reports.OrderReportRow[] {
     // An order line only knows its item; the company comes from the item master.
@@ -171,16 +172,6 @@ function toOrderReportRows(orders: db.SalesOrder[], items: db.Item[]): reports.O
         }
     }
     return rows;
-}
-
-function orderFilenameFor(range: DateRange | undefined, filter: DeliveryFilter): string {
-    const suffix = filter === 'delivered' ? ' - Delivered' : filter === 'pending' ? ' - Pending' : '';
-    if (range?.from) {
-        const from = formatDate(range.from);
-        const to = range.to ? formatDate(range.to) : from;
-        return `Sales Report${suffix} (${from} to ${to}).xlsx`;
-    }
-    return `Sales Report${suffix} (All).xlsx`;
 }
 
 // --- Print Delivered Orders ---
@@ -297,15 +288,18 @@ export function Reports() {
     }
 
     // --- Sales Report state ---
-    const [orderRange, setOrderRange] = useState<DateRange | undefined>(undefined);
-    const [deliveryFilter, setDeliveryFilter] = useState<DeliveryFilter>('all');
+    const [orderFilter, setOrderFilter] = useState<SalesReportFilter>(emptySalesReportFilter);
     const [orderBusy, setOrderBusy] = useState(false);
     const [orderSaved, setOrderSaved] = useState('');
     const [orderError, setOrderError] = useState('');
 
+    // Delivery # options = every existing delivery number (same list as the Delivered Orders cards).
+    const deliveryNos = useMemo(() => deliveryNumbers(orders), [orders]);
+    const orderErrors = salesReportErrors(orderFilter, deliveryNos);
+    const orderValid = salesReportValid(orderFilter, deliveryNos);
     const filteredOrders = useMemo(
-        () => orders.filter((o) => inRange(o, orderRange) && matchesDelivery(o, deliveryFilter)),
-        [orders, orderRange, deliveryFilter],
+        () => filterSalesReportOrders(orders, orderFilter, deliveryNos),
+        [orders, orderFilter, deliveryNos],
     );
     const orderRows = useMemo(() => toOrderReportRows(filteredOrders, items), [filteredOrders, items]);
     const orderTotalValue = useMemo(() => orderRows.reduce((sum, r) => sum + r.finalAmount, 0), [orderRows]);
@@ -315,7 +309,7 @@ export function Reports() {
         setOrderError('');
         setOrderBusy(true);
         try {
-            const path = await ExportOrderReport(orderRows, orderFilenameFor(orderRange, deliveryFilter));
+            const path = await ExportOrderReport(orderRows, salesReportFilename(orderFilter));
             if (path) setOrderSaved(`Saved to ${path}`);
         } catch (e: any) {
             setOrderError(String(e));
@@ -330,7 +324,6 @@ export function Reports() {
     const [printSaved, setPrintSaved] = useState('');
     const [printError, setPrintError] = useState('');
 
-    const deliveryNos = useMemo(() => deliveryNumbers(orders), [orders]);
     const printValid = selectionValid(printSel, deliveryNos);
     const deliveredOrders = useMemo(
         () => selectDeliveredOrders(orders, printSel, deliveryNos),
@@ -455,7 +448,7 @@ export function Reports() {
         return (
             <ReportView
                 title="Sales Report"
-                summary={`${deliveryFilterLabel[deliveryFilter]} · ${rangeLabel(orderRange)} · ${orderRows.length} line${orderRows.length === 1 ? '' : 's'} across ${filteredOrders.length} order${filteredOrders.length === 1 ? '' : 's'}`}
+                summary={`${deliveryFilterLabel[orderFilter.status]} · ${deliveryNoRangeLabel(orderFilter) ? `Delivery ${deliveryNoRangeLabel(orderFilter)} · ` : ''}${rangeLabel(orderFilter.range)} ·${orderRows.length} line${orderRows.length === 1 ? '' : 's'} across ${filteredOrders.length} order${filteredOrders.length === 1 ? '' : 's'}`}
                 onBack={() => setView(null)}
                 downloadLabel="Download Excel"
                 onDownload={downloadOrderReport}
@@ -589,12 +582,12 @@ export function Reports() {
                 <ReportRow
                     icon={<ClipboardList className="size-5 text-muted-foreground"/>}
                     title="Sales Report"
-                    description="Every sales line, filterable by delivery status."
+                    description="Every sales line, filterable by delivery status and Delivery #."
                     open={openId === 'orders'}
                     onToggle={() => toggle('orders')}
                 >
                     <div className="flex flex-wrap items-center gap-2">
-                        <Select value={deliveryFilter} onValueChange={(v) => setDeliveryFilter(v as DeliveryFilter)}>
+                        <Select value={orderFilter.status} onValueChange={(v) => setOrderFilter((f) => ({...f, status: v as DeliveryFilter}))}>
                             <SelectTrigger size="sm" className="w-[150px]">
                                 <SelectValue/>
                             </SelectTrigger>
@@ -604,23 +597,46 @@ export function Reports() {
                                 <SelectItem value="pending">Pending only</SelectItem>
                             </SelectContent>
                         </Select>
-                        <DateRangeFilter value={orderRange} onChange={setOrderRange}/>
+                        <DateRangeFilter value={orderFilter.range} onChange={(range) => setOrderFilter((f) => ({...f, range}))}/>
                     </div>
 
-                    <p className="text-sm text-muted-foreground">
+                    <div className="flex flex-wrap items-start gap-2" data-testid="sales-report-delivery-range">
+                        <span className="pt-2 text-sm text-muted-foreground">Delivery #</span>
+                        <DeliveryNoCombobox
+                            options={deliveryNos}
+                            value={orderFilter.from}
+                            onChange={(from) => setOrderFilter((f) => ({...f, from}))}
+                            placeholder="From (first)"
+                            error={orderErrors.from}
+                            testId="sales-report-delivery-from"
+                        />
+                        <span className="pt-2 text-sm text-muted-foreground">to</span>
+                        <DeliveryNoCombobox
+                            options={deliveryNos}
+                            value={orderFilter.to}
+                            onChange={(to) => setOrderFilter((f) => ({...f, to}))}
+                            placeholder="To (last)"
+                            error={orderErrors.to}
+                            testId="sales-report-delivery-to"
+                        />
+                    </div>
+
+                    <p className="text-sm text-muted-foreground" data-testid="sales-report-summary">
                         {loading
                             ? 'Loading…'
-                            : orderRows.length === 0
+                            : !orderValid
+                              ? 'Fix the delivery numbers above.'
+                              : orderRows.length === 0
                               ? 'No orders match this filter.'
                               : `${orderRows.length} line${orderRows.length === 1 ? '' : 's'} across ${filteredOrders.length} order${filteredOrders.length === 1 ? '' : 's'} · ${fmt(orderTotalValue)}`}
                     </p>
 
                     <div className="flex flex-wrap gap-2">
-                        <Button variant="outline" onClick={() => setView('orders')} disabled={loading || orderRows.length === 0}>
+                        <Button variant="outline" onClick={() => setView('orders')} disabled={loading || !orderValid || orderRows.length === 0}>
                             <Eye className="size-4"/>
                             View
                         </Button>
-                        <Button onClick={downloadOrderReport} disabled={orderBusy || loading || orderRows.length === 0}>
+                        <Button onClick={downloadOrderReport} disabled={orderBusy || loading || !orderValid || orderRows.length === 0}>
                             {orderBusy ? 'Preparing…' : 'Download Excel'}
                         </Button>
                     </div>
