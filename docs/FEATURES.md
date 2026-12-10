@@ -8,6 +8,8 @@ spec (what it does, key behaviors). Move items between sections as work progress
 
 ## Shipped
 
+_Done (2026-12-10, unreleased): **Sales Report: no Totals row** (issue #10, change 1) — the bold Totals row (Qty + Final Amount sums) is gone from the Sales Report Excel download and from its on-screen View. Purchase Summary and Stock Report keep their Totals rows. See DECISIONS._
+_Done (2026-12-10, unreleased): **Per-customer Reminder days** (issue #10, change 2) — optional "Reminder days" on the Customers master (add form, Edit customer dialog, table column; new nullable `customers.reminder_days`, migration 17). The Dashboard's "Customers who haven't ordered lately" card lists a customer with Reminder days N only once N days have passed since their last order (and then always, outside the top-10 cap); blank keeps the standard rule; Don't remind me still applies. See DECISIONS._
 _Done (2026-12-10, unreleased): **Sales Report: Delivery # range** (issue #8) — Reports → Sales Report gets a Delivery # From / To pair (same type-or-pick boxes as the Delivered Orders cards; blank = open-ended). It is AND-ed with the date range and delivery status, applies to View and Download Excel, and an unknown number (or From after To) shows an error and disables both buttons. Frontend-only. See DECISIONS._
 _Shipped (2026-11-26, v0.15.0): **Sales Report** — the Order Report is renamed Sales Report and gets a Company column (before Item) on screen and in the Excel; the two Delivered Orders reports are unchanged. See DECISIONS._
 _Changed (2026-11-27): Sales Report column order — Delivery #, Date, Customer, City, Qty, Item, Pack Size, Rate, Final Amount, Company, GST %, HSN, Delivered? (screen + Excel)._

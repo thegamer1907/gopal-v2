@@ -43,6 +43,8 @@ const (
 
 func pct(v float64) *float64 { return &v }
 
+func days(v int64) *int64 { return &v }
+
 type itemDef struct {
 	company, name string
 	pack, gst     float64
@@ -79,8 +81,10 @@ var (
 	customers = []db.Customer{
 		{Name: "Agarwal General Store", NickName: "Agarwal Ji", Address1: "12 Sadar Bazaar", City: "Meerut", State: "Uttar Pradesh", Pincode: "250001", GSTIN: "00TEST0000A1Z1", Mobile: "9000000001"},
 		{Name: "Bansal Kirana Store", NickName: "Bansal", Address1: "4 Station Road", City: "Agra", State: "Uttar Pradesh", Pincode: "282001", GSTIN: "00TEST0000A1Z2", Mobile: "9000000002"},
-		{Name: "Chaudhary Provisions", NickName: "", Address1: "88 Civil Lines", City: "Lucknow", State: "Uttar Pradesh", Pincode: "226001", GSTIN: "00TEST0000A1Z3", Mobile: "9000000003"},
-		{Name: "Dixit Super Mart", NickName: "Dixit", Address1: "2 Mall Road", City: "Kanpur", State: "Uttar Pradesh", Pincode: "208001", GSTIN: "", Mobile: "9000000004"},
+		// Reminder days (Dashboard card): Chaudhary's last order is 12 days old, past their 10, so
+		// they're listed; Dixit's is 2 days old, inside their 7, so they're not. The rest are blank.
+		{Name: "Chaudhary Provisions", NickName: "", Address1: "88 Civil Lines", City: "Lucknow", State: "Uttar Pradesh", Pincode: "226001", GSTIN: "00TEST0000A1Z3", Mobile: "9000000003", ReminderDays: days(10)},
+		{Name: "Dixit Super Mart", NickName: "Dixit", Address1: "2 Mall Road", City: "Kanpur", State: "Uttar Pradesh", Pincode: "208001", GSTIN: "", Mobile: "9000000004", ReminderDays: days(7)},
 		{Name: "Saini Stores", NickName: "Saini Ji", Address1: "31 Begum Bridge", City: "Meerut", State: "Uttar Pradesh", Pincode: "250002", GSTIN: "00TEST0000A1Z5", Mobile: "9000000005"},
 	}
 )

@@ -68,8 +68,9 @@ var orderReportMoneyCols = []int{colORRate, colORAmount}
 var orderReportQtyCols = []int{colORQty, colORPackSize}
 
 // WriteOrderReport writes rows to a new "Sales Report" workbook at path: a bold header,
-// real typed date/number cells, a frozen + auto-filtered header row, and a bold Totals
-// row summing only Qty and Final Amount — mirroring the on-screen order Totals row.
+// real typed date/number cells and a frozen + auto-filtered header row. There is no
+// Totals row at the bottom (the client asked for it to go, issue #10), and the on-screen
+// Sales Report View has none either, so the two match.
 func WriteOrderReport(path string, rows []OrderReportRow) error {
 	f := excelize.NewFile()
 	defer f.Close()
@@ -95,14 +96,11 @@ func WriteOrderReport(path string, rows []OrderReportRow) error {
 	if err := writeOrderReportHeader(f); err != nil {
 		return err
 	}
-	totalsRow, err := writeOrderReportRows(f, rows)
+	lastRow, err := writeOrderReportRows(f, rows)
 	if err != nil {
 		return err
 	}
-	if err := writeOrderReportTotals(f, rows, totalsRow); err != nil {
-		return err
-	}
-	if err := finishOrderReportLayout(f, totalsRow); err != nil {
+	if err := finishOrderReportLayout(f, lastRow); err != nil {
 		return err
 	}
 
@@ -207,7 +205,7 @@ func writeOrderReportHeader(f *excelize.File) error {
 }
 
 // writeOrderReportRows writes one row per line, starting at sheet row 2, and returns
-// the row number the Totals row should occupy.
+// the last sheet row used (1, the header, when there are no rows).
 func writeOrderReportRows(f *excelize.File, rows []OrderReportRow) (int, error) {
 	for i, r := range rows {
 		row := i + 2
@@ -241,7 +239,7 @@ func writeOrderReportRows(f *excelize.File, rows []OrderReportRow) (int, error) 
 			}
 		}
 	}
-	return len(rows) + 2, nil
+	return len(rows) + 1, nil
 }
 
 func deliveredLabel(delivered bool) string {
@@ -263,70 +261,7 @@ func orderDateValue(s string) time.Time {
 	return t
 }
 
-// writeOrderReportTotals sums Qty and Final Amount only — mirroring the on-screen order
-// list/detail Totals row, which has never summed GST/Rate/HSN.
-func writeOrderReportTotals(f *excelize.File, rows []OrderReportRow, totalsRow int) error {
-	var qty, finalAmount float64
-	for _, r := range rows {
-		qty += r.Qty
-		finalAmount += r.FinalAmount
-	}
-
-	boldStyle, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}})
-	if err != nil {
-		return fmt.Errorf("totals style: %w", err)
-	}
-	first, err := excelize.CoordinatesToCellName(1, totalsRow)
-	if err != nil {
-		return err
-	}
-	last, err := excelize.CoordinatesToCellName(colORCount, totalsRow)
-	if err != nil {
-		return err
-	}
-	if err := f.SetCellStyle(orderReportSheetName, first, last, boldStyle); err != nil {
-		return err
-	}
-
-	label, err := excelize.CoordinatesToCellName(colORItem, totalsRow)
-	if err != nil {
-		return err
-	}
-	if err := f.SetCellValue(orderReportSheetName, label, "Totals"); err != nil {
-		return err
-	}
-
-	qtyFmt := "0"
-	boldQtyStyle, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}, CustomNumFmt: &qtyFmt, Alignment: center})
-	if err != nil {
-		return fmt.Errorf("totals qty style: %w", err)
-	}
-	if err := setStyledCellOn(f, orderReportSheetName, colORQty, totalsRow, qty, boldQtyStyle); err != nil {
-		return err
-	}
-
-	moneyFmt := "#,##0.00"
-	boldMoneyStyle, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}, CustomNumFmt: &moneyFmt})
-	if err != nil {
-		return fmt.Errorf("totals money style: %w", err)
-	}
-	return setStyledCellOn(f, orderReportSheetName, colORAmount, totalsRow, finalAmount, boldMoneyStyle)
-}
-
-// setStyledCellOn mirrors setStyledCell in purchase_summary.go but is parameterized by
-// sheet name, since this package now writes to more than one sheet name.
-func setStyledCellOn(f *excelize.File, sheet string, col, row int, value interface{}, styleID int) error {
-	cell, err := excelize.CoordinatesToCellName(col, row)
-	if err != nil {
-		return err
-	}
-	if err := f.SetCellValue(sheet, cell, value); err != nil {
-		return err
-	}
-	return f.SetCellStyle(sheet, cell, cell, styleID)
-}
-
-func finishOrderReportLayout(f *excelize.File, totalsRow int) error {
+func finishOrderReportLayout(f *excelize.File, lastRow int) error {
 	lastCol, err := excelize.ColumnNumberToName(colORCount)
 	if err != nil {
 		return err
@@ -355,7 +290,7 @@ func finishOrderReportLayout(f *excelize.File, totalsRow int) error {
 		return fmt.Errorf("freeze header: %w", err)
 	}
 
-	headerRange := fmt.Sprintf("A1:%s%d", lastCol, totalsRow-1)
+	headerRange := fmt.Sprintf("A1:%s%d", lastCol, lastRow)
 	if err := f.AutoFilter(orderReportSheetName, headerRange, nil); err != nil {
 		return fmt.Errorf("autofilter: %w", err)
 	}

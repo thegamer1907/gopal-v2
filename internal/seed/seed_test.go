@@ -99,6 +99,27 @@ func TestLapsedCustomerAndDates(t *testing.T) {
 	}
 }
 
+// The demo for issue #10 relies on these Reminder days: Chaudhary (last order 12 days
+// ago, 10 days) is due on the Dashboard card, Dixit (2 days ago, 7 days) isn't, and the
+// others are blank (standard rule).
+func TestSeedReminderDays(t *testing.T) {
+	conn, _ := dbtest.Seeded(t)
+	custs, err := db.ListCustomers(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{"Chaudhary Provisions": 10, "Dixit Super Mart": 7}
+	for _, c := range custs {
+		w, ok := want[c.Name]
+		switch {
+		case ok && (c.ReminderDays == nil || *c.ReminderDays != w):
+			t.Errorf("%s: reminder days %v, want %d", c.Name, c.ReminderDays, w)
+		case !ok && c.ReminderDays != nil:
+			t.Errorf("%s: reminder days %d, want blank", c.Name, *c.ReminderDays)
+		}
+	}
+}
+
 func TestSeedIsDeterministic(t *testing.T) {
 	a, _ := dbtest.Seeded(t)
 	b, _ := dbtest.Seeded(t)

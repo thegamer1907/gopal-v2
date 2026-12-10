@@ -6,6 +6,8 @@ import {Input} from '@/components/ui/input';
 import {Label} from '@/components/ui/label';
 import {StateCombobox} from '@/components/StateCombobox';
 import {MobileInput} from '@/components/MobileInput';
+import {NumberInput} from '@/components/NumberInput';
+import {reminderDaysFromInput, reminderDaysToInput, reminderDaysValid} from '@/lib/lapsedCustomers';
 import {
     Dialog,
     DialogContent,
@@ -37,6 +39,7 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
     const [state, setState] = useState('');
     const [pincode, setPincode] = useState('');
     const [gstin, setGstin] = useState('');
+    const [reminderDays, setReminderDays] = useState('');
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
 
@@ -54,6 +57,7 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
             setState(customer.state);
             setPincode(customer.pincode);
             setGstin(customer.gstin);
+            setReminderDays(reminderDaysToInput(customer.reminderDays));
         } else {
             setName(initialName ?? '');
             setNickName('');
@@ -64,6 +68,7 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
             setState('');
             setPincode('');
             setGstin('');
+            setReminderDays('');
         }
         setError('');
     }, [open, customer, initialName]);
@@ -73,7 +78,8 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
     const mobileValid = mobile === '' || mobile.length === 10;
 
     // Only Name and City are required (same bar as Add customer).
-    const isValid = name.trim() !== '' && city.trim() !== '' && mobileValid;
+    const reminderValid = reminderDaysValid(reminderDays);
+    const isValid = name.trim() !== '' && city.trim() !== '' && mobileValid && reminderValid;
 
     async function save() {
         if (!isValid) return;
@@ -89,6 +95,7 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
                 pincode: pincode.trim(),
                 gstin: gstin.trim(),
                 mobile: mobile.trim(),
+                reminderDays: reminderDaysFromInput(reminderDays),
             };
             const saved = customer
                 ? await UpdateCustomer({id: customer.id, ...fields} as db.Customer)
@@ -159,6 +166,19 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
                     <div className="grid gap-2">
                         <Label htmlFor="ec-gstin">GSTIN</Label>
                         <Input id="ec-gstin" autoComplete="off" value={gstin} onChange={(e) => setGstin(e.target.value)}/>
+                    </div>
+                    <div className="grid gap-2">
+                        <Label htmlFor="ec-reminderDays">Reminder days</Label>
+                        <NumberInput
+                            id="ec-reminderDays"
+                            data-testid="edit-customer-reminder-days"
+                            placeholder="Standard"
+                            value={reminderDays}
+                            onChange={(v) => setReminderDays(v.replace('.', ''))}
+                        />
+                        {!reminderValid && (
+                            <p className="text-xs text-destructive">Reminder days must be at least 1.</p>
+                        )}
                     </div>
                     {error && <p className="text-sm text-destructive sm:col-span-2">{error}</p>}
                 </form>

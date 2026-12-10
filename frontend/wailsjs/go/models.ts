@@ -27,7 +27,8 @@ export namespace db {
 	    pincode: string;
 	    gstin: string;
 	    mobile: string;
-	
+	    reminderDays?: number;
+
 	    static createFrom(source: any = {}) {
 	        return new Customer(source);
 	    }
@@ -44,6 +45,7 @@ export namespace db {
 	        this.pincode = source["pincode"];
 	        this.gstin = source["gstin"];
 	        this.mobile = source["mobile"];
+	        this.reminderDays = source["reminderDays"];
 	    }
 	}
 	export class CustomerSnooze {

@@ -114,7 +114,11 @@ The client's standing feedback is that the UI **uses too much space**, so a dens
   lately"** (2026-10-14): table Customer (`customerShareLabel` — nickname||name - city) ·
   Last order (`dd-mmm-yy`) · Days ago · Order value (`fmt`). Each customer's *latest* order
   (`@/lib/lapsedCustomers`, max parsed date, ties → higher id), **oldest first, top 10**, no
-  day threshold; customers who never ordered are not listed. The whole row is clickable
+  day threshold; customers who never ordered are not listed. **Reminder days (2026-12-10,
+  issue #10):** a customer with their own Reminder days N (Customers master) is listed only
+  once N days have passed since their last order (last order 1-Dec, N = 7 → from 8-Dec), and
+  when due is always listed (the top-10 cap applies only to blank-Reminder-days customers).
+  Blank = the standard rule above. Snoozes still apply first. The whole row is clickable
   (`onClick` → `navigate`) and the name is a real `<Link>` to `/orders/:id` for keyboard use.
   **Don't use a `::after`-stretched link on a `<tr>`**: WebKit (the desktop webview) doesn't
   make `<tr>` a positioning container, so every row's overlay covered the whole table and only
@@ -378,8 +382,12 @@ The client's standing feedback is that the UI **uses too much space**, so a dens
   **Mobile** uses `MobileInput` (digits only, capped at 10 characters); if a partial
   number is entered, Add/Save is disabled and an inline "Mobile number must be 10
   digits." error shows (empty stays valid — mobile is optional).
+  **Reminder days** (2026-12-10, issue #10) is a 10th, optional `NumberInput` (placeholder
+  "Standard"; digits only): blank or a whole number ≥ 1, else "Reminder days must be at least
+  1." and Add/Save disabled (`reminderDaysValid` in `@/lib/lapsedCustomers`). Same field in
+  `EditCustomerDialog`. It drives the Dashboard lapsed-customers card (see Dashboard).
 - **Customers table** columns: **Name · Nick Name · Address · City · State · Pincode ·
-  GSTIN · Mobile · Actions** — every field is shown; **Address1 and Address2 are merged
+  GSTIN · Mobile · Reminder days (right-aligned, blank when not set) · Actions** — every field is shown; **Address1 and Address2 are merged
   into one Address column** (comma-joined, skipping the join if Address 2 is blank) rather
   than two separate columns. Search matches name, nick name, city, mobile, or GSTIN. Every
   column except Address is sortable (`useTableSort`/`SortableHeader`, same as
@@ -398,7 +406,9 @@ The client's standing feedback is that the UI **uses too much space**, so a dens
   as-of date, counts), **Download Excel/PDF** (right) — held as `view` state in `Reports` so Back
   restores every filter and open row. The three tables (`ReportTable`) show exactly the Excel's
   columns and bold Totals row (definitions in `@/lib/reportColumns`, mirroring the Go writers;
-  sticky header + Totals, horizontal scroll). Print Delivered Orders shows the PDF inline in an
+  sticky header + Totals, horizontal scroll). The Totals row shows only when a column defines a
+  total (`hasTotalsRow`): **the Sales Report has none since 2026-12-10 (issue #10)**, matching
+  its Excel; Purchase Summary and Stock Report keep theirs. Print Delivered Orders shows the PDF inline in an
   `<iframe>` via a Blob URL (`DeliveredOrdersPdfPreview`, Go `PreviewDeliveredOrdersPDF`). Export
   Delivered Orders (zip) has no view. The green **"Saved to …"** line (and red error lines) under a
   report's buttons is cleared by the **next click or keypress anywhere** (document-level capture
@@ -494,9 +504,9 @@ The client's standing feedback is that the UI **uses too much space**, so a dens
     real percentage cell, money columns `#,##0.00`, **Pack Size and Qty are whole numbers
     (`0`, no decimals)** — matches `fmtQty`/the app's "quantities are always whole" rule,
     same as Purchase Summary's Pack Size/Tax Qty/D Qty columns — Delivered? a plain
-    "Yes"/"No" text cell, Delivery # blank (not `0`) for pending lines. A bold Totals row
-    sums **only** Qty and Final Amount (the other numeric columns are left blank there),
-    mirroring the on-screen order Totals convention.
+    "Yes"/"No" text cell, Delivery # blank (not `0`) for pending lines. **No Totals row**
+    (removed 2026-12-10, issue #10, at the client's request; it used to sum Qty and Final
+    Amount). The sheet ends at the last line, and the on-screen View has none either.
 
 - **Print Delivered Orders card:** icon (`Printer`) + title/description, a
   **`DateRangeFilter`** (same empty-range-means-all convention as every other card). A

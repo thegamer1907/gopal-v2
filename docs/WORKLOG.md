@@ -6,6 +6,19 @@ reads the top entry first.
 
 ---
 
+## 2026-12-10 — Sales Report without Totals + per-customer Reminder days (issue #10)
+**Did:** (1) Sales Report Excel and View no longer have the Totals row (`order_report.go`, `orderReportColumns`,
+`hasTotalsRow` in `lib/reportColumns.ts`, used by `ReportTable`). (2) Optional **Reminder days** on customers: migration
+17 (`customers.reminder_days`, nullable), `db.Customer.ReminderDays`, Customers add form / Edit customer dialog /
+table column, and the Dashboard card uses it (`lapsedCustomers(..., customers)`, `isReminderDue`). Seed: Chaudhary
+Provisions 10, Dixit Super Mart 7. Tests: `order_report_test.go`, `customers_test.go` (round trip + migration 17),
+`seed_test.go`, `reportColumns.test.ts`, `lapsedCustomers.test.ts`. Demo `e2e/demos/issue-10.mjs`. Docs: FEATURES,
+DECISIONS, DATA_MODEL, UI. Vitest, the frontend build and Go vet/tests pass. Not run in the live app.
+**Next steps:** check the CI demo shots; Harshit opens a real Sales Report download (native Save dialog) by hand. The
+release that ships this changes `migrate.go`, so add its upgrade snapshot before tagging.
+
+---
+
 ## 2026-12-10 — Sales Report: Delivery # range filter (issue #8)
 **Did:** Reports → Sales Report has a Delivery # From / To pair (blank = open-ended), AND-ed with the date range and
 status, for View and Download Excel; unknown numbers show an error and disable both. Logic in `lib/salesReport.ts`

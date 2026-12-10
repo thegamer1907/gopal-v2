@@ -1,6 +1,6 @@
 import {useEffect, useMemo, useState} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
-import {ListCustomerSnoozes, ListSalesOrders, SnoozeCustomer} from '../../wailsjs/go/main/App';
+import {ListCustomers, ListCustomerSnoozes, ListSalesOrders, SnoozeCustomer} from '../../wailsjs/go/main/App';
 import {db} from '../../wailsjs/go/models';
 import {Button} from '@/components/ui/button';
 import {Card, CardContent, CardDescription, CardHeader, CardTitle} from '@/components/ui/card';
@@ -15,7 +15,8 @@ import {fmt} from '@/lib/purchaseBill';
 import {customerShareLabel} from '@/lib/salesOrder';
 
 // Landing page: a greeting plus the "customers who haven't ordered lately" card — each
-// customer's most recent order, oldest first, top 10; a row opens that order's detail.
+// customer's most recent order, oldest first, top 10 (customers with their own Reminder
+// days show only once due, and then always); a row opens that order's detail.
 // Each row has a "Don't remind me" button that snoozes the customer (persisted in
 // customer_snoozes) for N days/weeks/months, after which they reappear on their own.
 // More dashboard content (KPIs etc.) is still to be defined. See docs/UI.md.
@@ -24,6 +25,7 @@ export function Dashboard() {
     const [orders, setOrders] = useState<db.SalesOrder[]>([]);
     const [loading, setLoading] = useState(true);
     const [snoozes, setSnoozes] = useState<db.CustomerSnooze[]>([]);
+    const [customers, setCustomers] = useState<db.Customer[]>([]);
     const [error, setError] = useState('');
 
     // Snooze dialog: one controlled dialog for the page (kept out of the table rows so its
@@ -35,16 +37,22 @@ export function Dashboard() {
     const [snoozing, setSnoozing] = useState(false);
 
     useEffect(() => {
-        Promise.all([ListSalesOrders(), ListCustomerSnoozes()])
-            .then(([os, sn]) => {
+        Promise.all([ListSalesOrders(), ListCustomerSnoozes(), ListCustomers()])
+            .then(([os, sn, cs]) => {
                 setOrders(os);
                 setSnoozes(sn);
+                setCustomers(cs);
             })
             .catch((e) => setError(String(e)))
             .finally(() => setLoading(false));
     }, []);
 
-    const lapsed = useMemo(() => lapsedCustomers(orders, new Date(), 10, snoozes), [orders, snoozes]);
+    // Customers with their own Reminder days (Customers master) show only once that many days
+    // have passed since their last order; blank ones follow the standard rule (lib/lapsedCustomers).
+    const lapsed = useMemo(
+        () => lapsedCustomers(orders, new Date(), 10, snoozes, customers),
+        [orders, snoozes, customers],
+    );
 
     const amountNum = Number(snoozeAmount);
     const snoozeValid = Number.isInteger(amountNum) && amountNum >= 1;
@@ -83,7 +91,7 @@ export function Dashboard() {
                 Hare Krishna
             </p>
 
-            <Card>
+            <Card data-testid="lapsed-customers-card">
                 <CardHeader>
                     <CardTitle>Customers who haven't ordered lately</CardTitle>
                     <CardDescription>Longest since their last order first — click a row to open that order.</CardDescription>
@@ -112,6 +120,7 @@ export function Dashboard() {
                                 {lapsed.map((c) => (
                                     <TableRow
                                         key={c.customerId}
+                                        data-testid={`lapsed-customer-${c.customerId}`}
                                         // Whole row clickable like View/Edit Orders; the name is also a real <Link> so it stays keyboard-focusable. (No ::after-stretched link: WebKit, i.e. the desktop webview, doesn't treat <tr> as a positioning container, so every row's overlay covered the whole table.)
                                         onClick={(e) => {
                                             if (!(e.target as HTMLElement).closest('a, button')) navigate(`/orders/${c.orderId}`);
