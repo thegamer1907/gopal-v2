@@ -186,6 +186,12 @@ var migrations = []migration{
 		id:  16,
 		sql: `ALTER TABLE items ADD COLUMN markup_percent REAL;`,
 	},
+	// Optional per-customer "Reminder days" for the Dashboard's lapsed-customers card
+	// (issue #10). NULL = not set: the customer follows the card's standard rule.
+	{
+		id:  17,
+		sql: `ALTER TABLE customers ADD COLUMN reminder_days INTEGER;`,
+	},
 }
 
 // backfillDeliveryNumbersSQL numbers the already-delivered orders 1..N in id order. Keyed

@@ -7,6 +7,8 @@ import {Input} from '@/components/ui/input';
 import {Label} from '@/components/ui/label';
 import {StateCombobox} from '@/components/StateCombobox';
 import {MobileInput} from '@/components/MobileInput';
+import {NumberInput} from '@/components/NumberInput';
+import {reminderDaysFromInput, reminderDaysValid} from '@/lib/lapsedCustomers';
 import {EditCustomerDialog} from '@/components/EditCustomerDialog';
 import {SortableHeader} from '@/components/SortableHeader';
 import {useTableSort} from '@/hooks/useTableSort';
@@ -50,6 +52,7 @@ export function Customers() {
     const [state, setState] = useState('');
     const [pincode, setPincode] = useState('');
     const [gstin, setGstin] = useState('');
+    const [reminderDays, setReminderDays] = useState('');
     const [error, setError] = useState('');
     const [search, setSearch] = useState('');
     const [editing, setEditing] = useState<db.Customer | null>(null);
@@ -61,9 +64,11 @@ export function Customers() {
     const mobileValid = mobile === '' || mobile.length === 10;
 
     // Only Name and City are required; the rest may be filled in later via Edit.
-    const isValid = name.trim() !== '' && city.trim() !== '' && mobileValid;
+    // Reminder days is optional too: blank, or a whole number of at least 1.
+    const reminderValid = reminderDaysValid(reminderDays);
+    const isValid = name.trim() !== '' && city.trim() !== '' && mobileValid && reminderValid;
     // Dirty (warn before leaving) once any field has content.
-    const fields = [name, nickName, mobile, address1, address2, city, state, pincode, gstin];
+    const fields = [name, nickName, mobile, address1, address2, city, state, pincode, gstin, reminderDays];
     const isDirty = fields.some((v) => v.trim() !== '');
 
     useEffect(() => {
@@ -109,6 +114,7 @@ export function Customers() {
             pincode: (c) => c.pincode,
             gstin: (c) => c.gstin,
             mobile: (c) => c.mobile,
+            reminderDays: (c) => c.reminderDays ?? -1,
         },
         {key: 'name', dir: 'asc'},
     );
@@ -127,6 +133,7 @@ export function Customers() {
                 pincode: pincode.trim(),
                 gstin: gstin.trim(),
                 mobile: mobile.trim(),
+                reminderDays: reminderDaysFromInput(reminderDays),
             };
             await AddCustomer(customer as db.Customer);
             setName('');
@@ -138,6 +145,7 @@ export function Customers() {
             setState('');
             setPincode('');
             setGstin('');
+            setReminderDays('');
             await refresh();
         } catch (e: any) {
             setError(String(e));
@@ -243,6 +251,19 @@ export function Customers() {
                                     onChange={(e) => setGstin(e.target.value)}
                                 />
                             </div>
+                            <div className="grid gap-2">
+                                <Label htmlFor="reminderDays">Reminder days</Label>
+                                <NumberInput
+                                    id="reminderDays"
+                                    data-testid="customer-reminder-days"
+                                    placeholder="Standard"
+                                    value={reminderDays}
+                                    onChange={(v) => setReminderDays(v.replace('.', ''))}
+                                />
+                                {!reminderValid && (
+                                    <p className="text-xs text-destructive">Reminder days must be at least 1.</p>
+                                )}
+                            </div>
                         </div>
                         <div className="flex items-center gap-3">
                             <Button type="submit" disabled={!isValid}>
@@ -299,6 +320,7 @@ export function Customers() {
                                         <SortableHeader label="Pincode" sortKey="pincode" activeKey={sortKey} dir={sortDir} onSort={toggle}/>
                                         <SortableHeader label="GSTIN" sortKey="gstin" activeKey={sortKey} dir={sortDir} onSort={toggle}/>
                                         <SortableHeader label="Mobile" sortKey="mobile" activeKey={sortKey} dir={sortDir} onSort={toggle}/>
+                                        <SortableHeader label="Reminder days" sortKey="reminderDays" activeKey={sortKey} dir={sortDir} onSort={toggle} align="right"/>
                                         <TableHead className="w-24 pr-4 text-right">Actions</TableHead>
                                     </TableRow>
                                 </TableHeader>
@@ -313,6 +335,9 @@ export function Customers() {
                                             <TableCell>{c.pincode}</TableCell>
                                             <TableCell>{c.gstin}</TableCell>
                                             <TableCell>{c.mobile}</TableCell>
+                                            <TableCell className="text-right tabular-nums" data-testid={`customer-reminder-days-${c.id}`}>
+                                                {c.reminderDays ?? ''}
+                                            </TableCell>
                                             <TableCell className="pr-4 text-right">
                                                 <div className="flex justify-end gap-1">
                                                     <Button

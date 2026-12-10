@@ -8,7 +8,8 @@ import (
 )
 
 // The Sales Report workbook (the Order Report's UI name) must carry a Company column between
-// the new column sequence, with Totals still under Item / Qty / Final Amount.
+// the new column sequence. (It used to end with a Totals row; issue #10 removed it, see
+// TestWriteOrderReportHasNoTotalsRow.)
 func TestWriteOrderReportHasCompanyColumn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sales.xlsx")
 	rows := []OrderReportRow{
@@ -53,14 +54,46 @@ func TestWriteOrderReportHasCompanyColumn(t *testing.T) {
 		t.Errorf("F2 item = %q, want Eclair", got)
 	}
 
-	// Totals row (row 4): label under Item (F), sums under Qty (E) and Final Amount (I).
-	if got := cell("F4"); got != "Totals" {
-		t.Errorf("F4 = %q, want Totals", got)
-	}
-	if got := cell("E4"); got != "10" {
-		t.Errorf("Qty total E4 = %q, want 10", got)
-	}
-	if got := cell("I4"); got != "1,120.00" {
-		t.Errorf("Final Amount total I4 = %q, want 1,120.00", got)
+}
+
+// Issue #10: the Sales Report download ends at the last order line, with no Totals row
+// (no label, no Qty / Final Amount sums) after it, for both a filled and an empty report.
+func TestWriteOrderReportHasNoTotalsRow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rows []OrderReportRow
+	}{
+		{"two rows", []OrderReportRow{
+			{Date: "05-Nov-26", CustomerName: "Amber", CustomerCity: "Meerut", CompanyName: "Prayagh", ItemName: "Eclair", PackSize: 32, GSTPercent: 5, HSN: 170490, Qty: 4, Rate: 10, FinalAmount: 400},
+			{Date: "06-Nov-26", CustomerName: "Sample", CustomerCity: "Delhi", CompanyName: "Acme", ItemName: "Widget", PackSize: 10, GSTPercent: 18, HSN: 3402, Qty: 6, Rate: 12, FinalAmount: 720},
+		}},
+		{"no rows", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sales.xlsx")
+			if err := WriteOrderReport(path, tc.rows); err != nil {
+				t.Fatalf("WriteOrderReport: %v", err)
+			}
+			f, err := excelize.OpenFile(path)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			defer f.Close()
+
+			sheetRows, err := f.GetRows("Sales Report")
+			if err != nil {
+				t.Fatalf("GetRows: %v", err)
+			}
+			if want := len(tc.rows) + 1; len(sheetRows) != want {
+				t.Fatalf("sheet has %d rows, want %d (header + one per line, no Totals): %v", len(sheetRows), want, sheetRows)
+			}
+			for i, r := range sheetRows {
+				for _, v := range r {
+					if v == "Totals" || v == "Total" {
+						t.Errorf("row %d contains %q", i+1, v)
+					}
+				}
+			}
+		})
 	}
 }

@@ -78,16 +78,22 @@ export const orderReportColumns: ReportColumn<reports.OrderReportRow>[] = [
     {header: 'Date', align: 'center', cell: (r) => r.date},
     {header: 'Customer', cell: (r) => r.customerName},
     {header: 'City', cell: (r) => r.customerCity},
-    {header: 'Qty', align: 'center', cell: (r) => fmtQty(r.qty), total: (rs) => fmtQty(sum(rs, (r) => r.qty))},
-    {header: 'Item', cell: (r) => r.itemName, total: 'Totals'},
+    {header: 'Qty', align: 'center', cell: (r) => fmtQty(r.qty)},
+    {header: 'Item', cell: (r) => r.itemName},
     {header: 'Pack Size', align: 'center', cell: (r) => plain(r.packSize)},
     {header: 'Rate', align: 'right', cell: (r) => fmt(r.rate)},
-    {header: 'Final Amount', align: 'right', cell: (r) => fmt(r.finalAmount), total: (rs) => fmt(sum(rs, (r) => r.finalAmount))},
+    {header: 'Final Amount', align: 'right', cell: (r) => fmt(r.finalAmount)},
     {header: 'Company', cell: (r) => r.companyName},
     {header: 'GST %', align: 'center', cell: (r) => pct(r.gstPercent)},
     {header: 'HSN', align: 'center', cell: (r) => plain(r.hsn)},
     {header: 'Delivered?', align: 'center', cell: (r) => (r.delivered ? 'Yes' : 'No')},
 ];
+
+// Whether the view shows a bold Totals row: only when some column defines a total. The
+// Sales Report has none (removed in issue #10, like its Excel); the other reports keep theirs.
+export function hasTotalsRow<R>(columns: ReportColumn<R>[]): boolean {
+    return columns.some((c) => c.total !== undefined);
+}
 
 // Resolves a column's Totals cell text ('' when the column has none).
 export function totalCell<R>(col: ReportColumn<R>, rows: R[]): string {

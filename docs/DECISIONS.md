@@ -1495,3 +1495,22 @@ have to re-litigate.
 - **Invalid range:** an unknown number or From after To shows the same field errors as the Delivered Orders
   selector, the preview says "Fix the delivery numbers above." and View / Download Excel are disabled.
 - **No Go or schema change:** the Excel writer just lays out the rows it is given.
+
+### 2026-12-10 — Sales Report without Totals; per-customer Reminder days (issue #10)
+- **Sales Report Totals removed (client's request):** the Excel (`WriteOrderReport`) no longer writes the bold Totals
+  row, and `orderReportColumns` defines no `total`, so the View has none either (`ReportTable` shows a Totals row
+  only when `hasTotalsRow(columns)`). The auto-filter now covers header + data rows only. Purchase Summary and Stock
+  Report keep their Totals rows (pinned by `reportColumns.test.ts`). The "N lines across M orders · total" summary
+  line on the Sales Report card is not a Totals row and stays.
+- **Reminder days storage:** nullable `customers.reminder_days INTEGER` (migration 17, additive). NULL = not set,
+  so existing customers keep today's behaviour with no backfill. Values below 1 are refused in Go and in the form.
+- **Due rule:** with N set, the customer is listed once `daysAgo >= N` (`isReminderDue`). The spec says "exceed N"
+  but its example (last order 1 Dec, N = 7, shows from 8 Dec) is 7 days, so we follow the example.
+- **Which date:** "days since last delivered order" is measured from the customer's latest order (the date the
+  card already uses), not only delivered orders: there is no separate delivery date, and a customer with a newer
+  pending order has clearly ordered lately.
+- **Top-10 cap:** due customers with their own Reminder days are always listed; the cap of 10 applies only to
+  customers on the standard rule. Otherwise a short custom reminder (e.g. 7 days) would be pushed off the card by
+  customers lapsed for months, defeating the setting. Don't remind me is applied before everything, as before.
+- **Bindings:** `frontend/wailsjs/go/models.ts` was updated by hand (`reminderDays?: number`), matching what
+  `wails generate module` emits for a `*int64` field, because the CI job has no Wails CLI.

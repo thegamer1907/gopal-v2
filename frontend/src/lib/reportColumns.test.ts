@@ -1,6 +1,7 @@
 import {describe, expect, it} from 'vitest';
 import {reports} from '../../wailsjs/go/models';
 import {
+    hasTotalsRow,
     orderReportColumns,
     purchaseSummaryColumns,
     stockReportColumns,
@@ -82,9 +83,17 @@ describe('Sales Report cells and totals', () => {
         expect(col('Delivery #').cell(b)).toBe('');
     });
 
-    it('totals only Qty and Final Amount', () => {
-        expect(totalCell(col('Qty'), [a, b])).toBe('10');
-        expect(totalCell(col('Final Amount'), [a, b])).toBe('1,120.00');
-        expect(totalCell(col('Rate'), [a, b])).toBe('');
+    // Issue #10: the client removed the Sales Report's Totals row (Excel and View). It used to
+    // total Qty and Final Amount; now no column has a total, so the View shows no Totals row.
+    it('has no Totals row', () => {
+        for (const c of orderReportColumns) expect(totalCell(c, [a, b])).toBe('');
+        expect(hasTotalsRow(orderReportColumns)).toBe(false);
+    });
+});
+
+describe('hasTotalsRow', () => {
+    it('keeps the Totals row on Purchase Summary and Stock Report', () => {
+        expect(hasTotalsRow(purchaseSummaryColumns)).toBe(true);
+        expect(hasTotalsRow(stockReportColumns)).toBe(true);
     });
 });
