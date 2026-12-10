@@ -470,11 +470,19 @@ The client's standing feedback is that the UI **uses too much space**, so a dens
   orders / Delivered only / Pending only — a new three-way control; the existing
   `SavedOrders.tsx` "Delivered only" `Switch` is binary and can't express "All," see
   DECISIONS) next to a **`DateRangeFilter`** (same empty-range-means-all convention as
-  Purchase Summary). A live preview line ("N lines across M orders · ₹total", or "No orders
-  match this filter."), and a **Download Excel** button (disabled while loading/saving or
-  when the filtered row-set is empty).
+  Purchase Summary). Beneath them (2026-12-10, issue #8) a **Delivery #** From / To pair of
+  `DeliveryNoCombobox`es (the same type-or-pick boxes as the Delivered Orders cards' "By
+  delivery no." mode, placeholders "From (first)" / "To (last)"; blank = open-ended). Unlike
+  those cards there is no By date / By delivery no. toggle: all three filters always apply
+  together. An unknown number or From after To shows the red field error, the preview line
+  says "Fix the delivery numbers above." and View / Download Excel are disabled. A live
+  preview line ("N lines across M orders · ₹total", or "No orders match this filter."), and a
+  **Download Excel** button (disabled while loading/saving or when the filtered row-set is
+  empty). The View summary and the filename include the range (`#90 to #95`, `#90 onwards`,
+  `up to #95`), e.g. `Sales Report - Delivered (#90 to #95, 01-Oct-26 to 29-Oct-26).xlsx`.
   - **Data flow:** loads all orders via `ListSalesOrders()`, filters by `inRange` (date) AND
-    the delivery-status match, sorts the **filtered orders** (not the flattened rows) by
+    the delivery-status match AND the Delivery # range (`filterSalesReportOrders` in
+    `lib/salesReport.ts`), sorts the **filtered orders** (not the flattened rows) by
     parsed date ascending with `id` as the tie-break (orders have no bill-number-style human
     identifier), then flattens each order's lines into one `reports.OrderReportRow` per line (with the item's **Company**, looked up from the loaded item master)
     — reusing `calcOrderLine`/`effectivePackSize` from `lib/salesOrder.ts` for Final Amount,
