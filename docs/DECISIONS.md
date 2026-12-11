@@ -1544,3 +1544,19 @@ have to re-litigate.
   now uses for all its search matching).
 - **Bindings:** `frontend/wailsjs/go/models.ts` updated by hand (`notes: string`), as `wails generate module`
   would for a `string` field; the CI job has no Wails CLI.
+
+### 2026-12-11 — Customer Notes reverted, `customers.notes` dropped (issue #14; Harshit's answers to the plan)
+- **Why:** Harshit asked for Notes (issue #12, v0.15.6) by mistake and wants it gone, column included.
+- **Schema: migration 19, `ALTER TABLE customers DROP COLUMN notes;`** — the first deliberate column drop, a
+  breaking change under the DATA_MODEL policy, explicitly approved by Harshit. **Existing notes are dropped, not
+  archived** (Harshit: the feature was a mistake and the release was only hours old). Migration 18 stays in the list
+  unchanged, since v0.15.6 installs recorded it; a fresh database runs 18 then 19. Nothing indexes or references the
+  column, and the bundled SQLite supports `DROP COLUMN`. No customer row or other column changes.
+- **Code:** a full revert of #12 — the Notes box (add form, `EditCustomerDialog`, so also Add Order's quick-add),
+  the Notes column, notes search, `db.NotesMaxLen`/`checkCustomer`, `seed.AgarwalNotes`, and the shadcn
+  `components/ui/textarea.tsx` (nothing else used it). `filterCustomers` stays in `lib/customers.ts` (the page uses
+  it) without notes. `models.ts` edited by hand back to no `notes`, as `wails generate module` would.
+- **Tests:** issue #12's tests were deleted (Harshit's call): `TestCustomerNotesRoundTrip`,
+  `TestMigration18KeepsExistingCustomers`, `TestSeedCustomerNotes`, the notes cases in `customers.test.ts`, and
+  `e2e/demos/issue-12.mjs`. Replaced by tests of the reverted behaviour (migration 19 on fresh and v0.15.6
+  databases, search ignores notes) and `e2e/demos/issue-14.mjs`.

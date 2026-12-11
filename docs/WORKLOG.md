@@ -6,6 +6,19 @@ reads the top entry first.
 
 ---
 
+## 2026-12-11 — Customer Notes reverted and column dropped (issue #14)
+**Did:** undid issue #12: no Notes box in the Customers add form or `EditCustomerDialog` (so none in Add Order's
+quick-add either), no Notes column, search ignores notes; removed `db.Customer.Notes`, `seed.AgarwalNotes` and
+`components/ui/textarea.tsx`. **Migration 19** drops `customers.notes` (approved by Harshit; migration 18 stays).
+Tests: `customers_test.go` (`TestMigrations18And19StayInTheList`, `TestMigration19FreshDatabaseHasNoNotes`,
+`TestMigration19UpgradesV0156`), `customers.test.ts` (search ignores notes); issue #12's tests and demo deleted as
+Harshit decided. Demo `e2e/demos/issue-14.mjs`. Docs: FEATURES, DECISIONS, DATA_MODEL, UI. Vitest, the frontend
+build and Go vet/tests pass. Not run in the live app.
+**Next steps:** check the CI demo shots. The release that ships this changes `migrate.go`; the tag's
+`upgrade-snapshot` job adds its snapshot. Any notes the client typed on v0.15.6 are lost on update (agreed).
+
+---
+
 ## 2026-12-11 — Customer Notes (issue #12)
 **Did:** optional **Notes** on customers: migration 18 (`customers.notes TEXT NOT NULL DEFAULT ''`, approved by
 Harshit), `db.Customer.Notes` (trimmed, max 500 characters), a 3-row `Textarea` in the Customers add form and

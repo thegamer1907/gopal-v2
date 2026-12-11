@@ -192,11 +192,18 @@ var migrations = []migration{
 		id:  17,
 		sql: `ALTER TABLE customers ADD COLUMN reminder_days INTEGER;`,
 	},
-	// Optional free-text Notes on a customer (issue #12). '' = no notes, so every existing
-	// customer reads back with empty notes. Capped at NotesMaxLen characters by the app.
+	// Optional free-text Notes on a customer (issue #12), shipped in v0.15.6. Reverted by
+	// migration 19 below; kept here because v0.15.6 installs already recorded it as applied.
 	{
 		id:  18,
 		sql: `ALTER TABLE customers ADD COLUMN notes TEXT NOT NULL DEFAULT '';`,
+	},
+	// Notes reverted (issue #14): drop customers.notes. A deliberate, Harshit-approved
+	// column drop (2026-12-11): any notes typed on v0.15.6 are deleted; every customer row
+	// and every other column is untouched. Nothing indexes or references the column.
+	{
+		id:  19,
+		sql: `ALTER TABLE customers DROP COLUMN notes;`,
 	},
 }
 
