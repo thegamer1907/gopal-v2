@@ -41,6 +41,9 @@ const (
 	LapsedDays     = 70
 )
 
+// AgarwalNotes is Agarwal General Store's Notes; every other seed customer has none.
+const AgarwalNotes = "Test note: prefers delivery before 11 am, pays by cheque every Monday. Ask for the godown key at the back gate."
+
 func pct(v float64) *float64 { return &v }
 
 func days(v int64) *int64 { return &v }
@@ -79,7 +82,9 @@ var (
 		{"Kapoor Agencies", "Tomato Ketchup 1kg", 12, 12, 2103, nil},
 	}
 	customers = []db.Customer{
-		{Name: "Agarwal General Store", NickName: "Agarwal Ji", Address1: "12 Sadar Bazaar", City: "Meerut", State: "Uttar Pradesh", Pincode: "250001", GSTIN: "00TEST0000A1Z1", Mobile: "9000000001"},
+		{Name: "Agarwal General Store", NickName: "Agarwal Ji", Address1: "12 Sadar Bazaar", City: "Meerut", State: "Uttar Pradesh", Pincode: "250001", GSTIN: "00TEST0000A1Z1", Mobile: "9000000001",
+			// Notes (issue #12): long enough to show the Customers table truncating it to one line.
+			Notes: AgarwalNotes},
 		{Name: "Bansal Kirana Store", NickName: "Bansal", Address1: "4 Station Road", City: "Agra", State: "Uttar Pradesh", Pincode: "282001", GSTIN: "00TEST0000A1Z2", Mobile: "9000000002"},
 		// Reminder days (Dashboard card): Chaudhary's last order is 12 days old, past their 10, so
 		// they're listed; Dixit's is 2 days old, inside their 7, so they're not. The rest are blank.

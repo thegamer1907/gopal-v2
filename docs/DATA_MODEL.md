@@ -166,12 +166,13 @@ defaults to `''` so a partially-filled customer saves cleanly.
 | `gstin` | TEXT NOT NULL DEFAULT '' | no format validation |
 | `mobile` | TEXT NOT NULL DEFAULT '' | stored as text |
 | `reminder_days` | INTEGER (nullable) | (label: **Reminder days**) migration id 17 (additive, issue #10). NULL = not set: the Dashboard lapsed-customers card's standard rule. A number N (≥ 1) = the customer shows on that card only once N days have passed since their last order. Existing customers get NULL. |
+| `notes` | TEXT NOT NULL DEFAULT '' | (label: **Notes**) migration id 18 (additive, issue #12): `ALTER TABLE customers ADD COLUMN notes TEXT NOT NULL DEFAULT '';`. Optional free text, '' = no notes; existing customers get ''. Saved trimmed, at most 500 characters (`db.NotesMaxLen`, counted in characters; the form's textarea has the same cap). Shown on the Customers page only (not orders, reports, exports or the Dashboard). |
 
 `sales_orders.customer_id` now references `customers(id)` — `DeleteCustomer` is guarded
 the same way as `DeleteCompany`/`DeleteItem` (refuses with a friendly count when any sales
 order still uses the customer).
 
-> Go: `db.Customer` (all 11 fields; `ReminderDays *int64`, nil = NULL, refused below 1) + `AddCustomer`/`UpdateCustomer`/`DeleteCustomer`/
+> Go: `db.Customer` (all 12 fields; `ReminderDays *int64`, nil = NULL, refused below 1; `Notes string`, trimmed, refused over 500 characters) + `AddCustomer`/`UpdateCustomer`/`DeleteCustomer`/
 > `ListCustomers` (ordered by name) in `internal/db/customers.go`, passed as a whole struct
 > (not flat params, since there are 9 editable fields) — exposed via `app.go`. UI: a
 > Companies/Items-style master page (`/customers`) with a **`StateCombobox`**

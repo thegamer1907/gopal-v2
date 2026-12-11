@@ -1527,3 +1527,20 @@ have to re-litigate.
   <tag>` on the tagged code and commits it to `main` as github-actions (main isn't protected). Adding one by hand
   before tagging still works: the job then skips. v0.15.5's snapshot was backfilled from `main`, whose app code is
   still exactly v0.15.5. Only the `applied_at` timestamps differ between runs.
+
+### 2026-12-11 — Customer Notes (issue #12; Harshit's answers to the plan)
+- **Storage:** `customers.notes TEXT NOT NULL DEFAULT ''` (migration 18, additive), not the nullable column the
+  spec mentioned: it matches every other optional text column on `customers`, maps to a plain Go `string`, and
+  '' = no notes. Existing customers read back with empty notes.
+- **Input:** a multi-line textarea (Enter makes a new line), in the add form and in `EditCustomerDialog` (edit and
+  quick-add modes). Added shadcn's `Textarea` as `components/ui/textarea.tsx` (without `field-sizing-content`,
+  so `rows={3}` sets a fixed starting height).
+- **Length cap: 500 characters.** The textarea's `maxLength` stops typing/pasting past it, so Add/Save validation
+  is unchanged; Go (`checkCustomer`) also refuses more than 500, counted in characters (runes) so Hindi text gets the
+  same allowance. Notes are trimmed on save, inner line breaks kept. A small "n/500" counter shows the cap.
+- **Table:** a Notes column before Actions, one line truncated with "…", full text on hover (native `title`). Not
+  sortable (sorting free text isn't useful).
+- **Search:** the Customers search box also matches notes (`filterCustomers` in `lib/customers.ts`, which the page
+  now uses for all its search matching).
+- **Bindings:** `frontend/wailsjs/go/models.ts` updated by hand (`notes: string`), as `wails generate module`
+  would for a `string` field; the CI job has no Wails CLI.
