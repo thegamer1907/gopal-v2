@@ -29,8 +29,9 @@ const SchemaHoldReason = "the PR changes the database without your approval: /ap
 
 // Limits on a plan, so it fits Telegram buttons and stays answerable.
 const (
-	MaxPlanQuestions = 8
-	MaxPlanOptions   = 5
+	MaxPlanQuestions   = 8
+	MaxPlanOptions     = 5
+	MaxPlanAssumptions = 12
 )
 
 type SchemaChange struct {
@@ -45,11 +46,15 @@ type PlanQuestion struct {
 	Recommended *int     `json:"recommended"` // index into Options; null = no recommendation
 }
 
-// Plan is what Claude posts before building.
+// Plan is what Claude posts before building. Assumptions are the calls Claude made
+// itself (tuning, 2026-12-11: questions are only for what Harshit might decide
+// differently and would be costly to change later); Harshit sees them but they don't
+// block the build.
 type Plan struct {
-	Summary   string         `json:"summary"`
-	Schema    SchemaChange   `json:"schema_change"`
-	Questions []PlanQuestion `json:"questions"`
+	Summary     string         `json:"summary"`
+	Schema      SchemaChange   `json:"schema_change"`
+	Questions   []PlanQuestion `json:"questions"`
+	Assumptions []string       `json:"assumptions"`
 }
 
 // Items is how many things Harshit must answer.
@@ -91,6 +96,14 @@ func ParsePlan(body string) (p Plan, ok bool, err error) {
 	}
 	if !p.Schema.Needed && p.Schema.MigrationSQL != "" {
 		problems = append(problems, "schema_change has migration_sql but needed is false")
+	}
+	if len(p.Assumptions) > MaxPlanAssumptions {
+		problems = append(problems, fmt.Sprintf("%d assumptions; at most %d", len(p.Assumptions), MaxPlanAssumptions))
+	}
+	for i := range p.Assumptions {
+		if p.Assumptions[i] = strings.TrimSpace(p.Assumptions[i]); p.Assumptions[i] == "" {
+			problems = append(problems, fmt.Sprintf("assumption %d is empty", i+1))
+		}
 	}
 	if len(p.Questions) > MaxPlanQuestions {
 		problems = append(problems, fmt.Sprintf("%d questions; at most %d", len(p.Questions), MaxPlanQuestions))
@@ -148,7 +161,7 @@ func (e Engine) PlanReceived(ctx context.Context, q *store.Q, id, commentID int6
 	if commentID <= req.PlanCommentID {
 		return out, reject("plan comment %d was already handled", commentID)
 	}
-	fields := map[string]any{"plan_comment_id": commentID, "stalled": ""}
+	fields := map[string]any{"plan_comment_id": commentID, "stalled": "", "plan_notes": "", "plan_header_msg": 0}
 	to := req.State
 	if p.Items() == 0 {
 		out.Build = req.State == "planning"
@@ -324,4 +337,30 @@ func (e Engine) planTap(ctx context.Context, q *store.Q, c store.Confirmation, r
 	}
 	res.Request, res.Plan = pa.Request, &pa
 	return res, nil
+}
+
+// AddPlanNote keeps Harshit's reply to the plan's header message (e.g. overriding one of
+// Claude's assumptions) for the build comment. Only while his answers are still open.
+func (e Engine) AddPlanNote(ctx context.Context, q *store.Q, id int64, note, actor string) (store.Request, error) {
+	req, err := q.RequestByID(ctx, id)
+	if err != nil {
+		return req, reject("no request #%d", id)
+	}
+	if req.State != "awaiting_harshit" {
+		return req, reject("request #%d is %s; the plan is closed", id, req.State)
+	}
+	if note = strings.TrimSpace(note); note == "" {
+		return req, reject("empty note")
+	}
+	notes := note
+	if req.PlanNotes != "" {
+		notes = req.PlanNotes + "\n" + note
+	}
+	if err := q.SetRequestBuild(ctx, id, map[string]any{"plan_notes": notes}); err != nil {
+		return req, err
+	}
+	if err := q.AddRequestEvent(ctx, id, actor, "plan_note", req.State, req.State, ""); err != nil {
+		return req, err
+	}
+	return q.RequestByID(ctx, id)
 }

@@ -386,3 +386,84 @@ func TestReadablePlanWinsOverAQuotedMarker(t *testing.T) {
 		t.Fatalf("%+v %+v", e.req(1), c)
 	}
 }
+
+const notesPlan = "<!-- gopal-bot:plan -->\n```json\n" + `{
+  "summary": "Add customers.notes and a Notes box.",
+  "schema_change": {"needed": true, "migration_sql": "ALTER TABLE customers ADD COLUMN notes TEXT NOT NULL DEFAULT '';", "why": "Store notes."},
+  "questions": [{"question": "Notes typed on v0.15.6 would be deleted. Drop or archive?", "options": ["Drop", "Archive"], "recommended": 0}],
+  "assumptions": ["NOT NULL DEFAULT '' like the other text columns", "Multi-line box like Address", "Column not sortable"]
+}` + "\n```"
+
+// Tuning (2026-12-11): Claude's own calls are shown, not asked; a reply to the header
+// overrides them in the build comment; Harshit sees how often he took Claude's pick.
+func TestPlanAssumptionsShownAndHeaderReplyIsANote(t *testing.T) {
+	e := newEnv(t)
+	gh := &fakeIssues{}
+	r := e.planning(gh)
+	gh.claude(100, notesPlan)
+	e.reconcile(r)
+
+	msgs, _ := e.planButtons()
+	if len(msgs) != 2 { // the schema change and the one real question; assumptions get no buttons
+		t.Fatalf("plan messages %+v", msgs)
+	}
+	header, headerID := "", int64(0)
+	for i, s := range e.tg.sent {
+		if s.ChatID == adminID && strings.HasPrefix(s.Text, "🧭 Claude's plan") {
+			header, headerID = s.Text, int64(1001+i)
+		}
+	}
+	for _, want := range []string{"Claude decided these itself (not blocking):\n• NOT NULL DEFAULT '' like the other text columns\n• Multi-line box like Address\n• Column not sortable",
+		"reply to this message first"} {
+		if !strings.Contains(header, want) {
+			t.Fatalf("header lacks %q:\n%s", want, header)
+		}
+	}
+	if e.req(1).PlanHeaderMsg != headerID {
+		t.Fatalf("header message %d, want %d", e.req(1).PlanHeaderMsg, headerID)
+	}
+
+	// Harshit overrides one of Claude's calls by replying to the header: no agent turn.
+	turns := len(e.ag.turns)
+	e.tg.batches = [][]json.RawMessage{{replyUpdate(60, adminID, "Make the Notes column sortable", headerID)}}
+	e.cycle(r)
+	if len(e.ag.turns) != turns || lastTo(e, adminID) != "Noted: it goes to Claude with your answers." {
+		t.Fatalf("header reply: turns %d→%d, ack %q", turns, len(e.ag.turns), lastTo(e, adminID))
+	}
+	e.tap(r, 61, adminID, msgs[0].Rows[0][0].Data) // ✅ schema
+	e.tap(r, 62, adminID, msgs[1].Rows[0][1].Data) // "Archive", not Claude's pick
+	if got := lastTo(e, adminID); !strings.HasSuffix(got, "You went with Claude's pick on 0 of 1 question(s).") {
+		t.Fatalf("done message %q", got)
+	}
+	c := gh.b().comments
+	if len(c) != 1 {
+		t.Fatalf("comments %+v", c)
+	}
+	for _, want := range []string{"as your plan comment on the issue describes (including its assumptions)",
+		"**Harshit's notes** (these override your plan's assumptions where they differ):\n> Make the Notes column sortable\n",
+		"→ Archive\n"} {
+		if !strings.Contains(c[0].body, want) {
+			t.Errorf("build comment lacks %q:\n%s", want, c[0].body)
+		}
+	}
+	// Too late now.
+	e.tg.batches = [][]json.RawMessage{{replyUpdate(63, adminID, "and bold", headerID)}}
+	e.cycle(r)
+	if !strings.HasPrefix(lastTo(e, adminID), "That plan is closed") {
+		t.Fatalf("late note: %q", lastTo(e, adminID))
+	}
+}
+
+func TestPlanWithOnlyAssumptionsBuildsAndShowsThem(t *testing.T) {
+	e := newEnv(t)
+	gh := &fakeIssues{}
+	r := e.planning(gh)
+	gh.claude(100, strings.Replace(emptyPlan, `"questions":[]`, `"questions":[],"assumptions":["Bold like the header row"]`, 1))
+	e.reconcile(r)
+	if e.req(1).State != "building" || len(gh.b().comments) != 1 {
+		t.Fatalf("%+v %+v", e.req(1), gh.b().comments)
+	}
+	if !strings.Contains(lastTo(e, adminID), "Claude decided these itself (not blocking):\n• Bold like the header row") {
+		t.Fatalf("admin %q", lastTo(e, adminID))
+	}
+}

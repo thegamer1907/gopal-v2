@@ -41,18 +41,20 @@ type Request struct {
 	// Harshit ✅-approved its schema change (needed for a PR that changes migrations).
 	PlanCommentID  int64
 	SchemaApproved bool
+	PlanNotes      string // Harshit's replies to the plan's header message, for the build comment
+	PlanHeaderMsg  int64  // that header message's Telegram ID
 }
 
 const reqCols = `id, state, created_by, title, spec_version, COALESCE(issue_number,0), issue_url, COALESCE(queued_at,0), created_at, updated_at,
 	pr_number, pr_url, head_sha, ci_fix_attempts, stalled, admin_approved_sha, ship_sha, merge_sha, tag, release_url, seen_comment_id,
-	plan_comment_id, schema_approved`
+	plan_comment_id, schema_approved, plan_notes, plan_header_msg`
 
 func scanRequest(r interface{ Scan(...any) error }) (Request, error) {
 	var x Request
 	var queued, created, updated int64
 	err := r.Scan(&x.ID, &x.State, &x.CreatedBy, &x.Title, &x.SpecVersion, &x.IssueNumber, &x.IssueURL, &queued, &created, &updated,
 		&x.PRNumber, &x.PRURL, &x.HeadSHA, &x.CIFixAttempts, &x.Stalled, &x.AdminApprovedSHA, &x.ShipSHA, &x.MergeSHA, &x.Tag, &x.ReleaseURL, &x.SeenCommentID,
-		&x.PlanCommentID, &x.SchemaApproved)
+		&x.PlanCommentID, &x.SchemaApproved, &x.PlanNotes, &x.PlanHeaderMsg)
 	if queued != 0 {
 		x.QueuedAt = time.UnixMilli(queued)
 	}
@@ -278,7 +280,7 @@ func nullIfEmpty(s string) any {
 // buildCols are the M6 columns SetRequestBuild may write.
 var buildCols = map[string]bool{"pr_number": true, "pr_url": true, "head_sha": true, "ci_fix_attempts": true, "stalled": true,
 	"admin_approved_sha": true, "ship_sha": true, "merge_sha": true, "tag": true, "release_url": true, "seen_comment_id": true,
-	"plan_comment_id": true, "schema_approved": true}
+	"plan_comment_id": true, "schema_approved": true, "plan_notes": true, "plan_header_msg": true}
 
 // SetRequestBuild writes M6 build fields, e.g. {"head_sha": sha, "ci_fix_attempts": 0}.
 func (q *Q) SetRequestBuild(ctx context.Context, id int64, fields map[string]any) error {

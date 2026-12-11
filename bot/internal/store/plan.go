@@ -120,3 +120,12 @@ func (q *Q) UseConfirmationsBound(ctx context.Context, requestID, userID int64, 
 		q.ms(), by, requestID, kind, len(boundPrefix), boundPrefix)
 	return err
 }
+
+// RequestByPlanHeader finds the request whose plan header is that Telegram message.
+func (q *Q) RequestByPlanHeader(ctx context.Context, messageID int64) (Request, bool, error) {
+	rs, err := q.requests(ctx, `plan_header_msg = ? AND plan_header_msg <> 0 ORDER BY id DESC LIMIT 1`, messageID)
+	if err != nil || len(rs) == 0 {
+		return Request{}, false, err
+	}
+	return rs[0], true, nil
+}

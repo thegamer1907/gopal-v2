@@ -306,6 +306,7 @@ requests(id PK, state, created_by FK, title,        -- states incl. planning, aw
          current_spec_version INT, issue_number NULL, pr_number NULL, head_sha NULL,
          ci_fix_attempts INT DEFAULT 0,
          plan_comment_id INT DEFAULT 0, schema_approved BOOL DEFAULT 0,   -- migration 15 (§7.5)
+         plan_notes TEXT DEFAULT '', plan_header_msg INT DEFAULT 0,       -- migration 16 (§7.5 tuning)
          admin_approved_sha NULL,     -- /approve binds to a specific head SHA
          ship_requested_sha NULL,     -- Dad's ship tap binds to the SHA he saw in the demo
          merge_sha NULL, tag NULL, release_url NULL,
@@ -447,6 +448,20 @@ changes (the `needs-human-review` label of §7.2 was never built).
    *For Harshit* notes. `shipGuards` refuses the same case as a second line of defence.
 6. **Harshit's demo copy** now includes the PR's *For Harshit* section, so interpretation notes reach Harshit even when
    nothing is held.
+
+**Tuning (2026-12-11):** the first two plans (#12, #14) asked 9 questions, and Harshit took Claude's own pick on 8.
+Most of them were settled by the codebase's conventions or cheap to change later.
+- **The bar (claude.yml P2):** a question needs both (a) Harshit could reasonably choose differently, because the
+  spec, its example, the conventions and the docs don't settle it, and (b) a wrong call is costly to undo (data
+  lost or changed, behaviour the client would notice, hard to reverse). The prompt quotes the real questions that
+  should have been assumptions. Usually 0–2 questions, at most 3. Schema changes are always asked.
+- **`assumptions`:** a list in the plan of the calls Claude made itself. They're shown in the header (or in the
+  "building now" note when nothing is asked) and never block. A reply to the header is kept as a note
+  (`requests.plan_notes`, migration 16; `plan_header_msg` is the header's message ID) and goes into the build
+  comment as "Harshit's notes", which override the assumptions. Notes are accepted only while the plan waits, and a
+  new plan clears them.
+- **Signal:** when the last answer is in, Harshit sees "You went with Claude's pick on N of M question(s)". Mostly
+  N = M means the bar is still too low.
 
 ### 7.3 Never (enforced in code, not prompt)
 - Never create an issue without a `spec_ok` tap bound to the current spec version.

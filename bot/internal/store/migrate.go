@@ -301,6 +301,11 @@ var migrations = []migration{
 	DROP TABLE confirmations;
 	ALTER TABLE confirmations_new RENAME TO confirmations;
 	CREATE INDEX confirmations_request ON confirmations(request_id);`},
+	// Plan tuning (2026-12-11): Claude lists the calls it made itself as assumptions in the
+	// plan's header message; Harshit's replies to that message are kept as notes for the
+	// build comment. plan_header_msg is that message's Telegram ID (in the admin's chat).
+	{16, `ALTER TABLE requests ADD COLUMN plan_notes TEXT NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN plan_header_msg INTEGER NOT NULL DEFAULT 0;`},
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {

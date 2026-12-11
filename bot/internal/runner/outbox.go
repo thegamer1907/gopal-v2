@@ -139,6 +139,11 @@ func (r *Runner) sendMessage(ctx context.Context, it store.OutboxItem) outcome {
 	return outcome{
 		result: []byte(mustJSON(map[string]int64{"message_id": msgID})),
 		onDone: func(q *store.Q) error {
+			if p.PlanHeaderFor != 0 {
+				if err := q.SetRequestBuild(ctx, p.PlanHeaderFor, map[string]any{"plan_header_msg": msgID}); err != nil {
+					return err
+				}
+			}
 			_, err := q.AddMessage(ctx, store.Message{
 				UserID: p.UserID, Direction: "out", TgChatID: p.ChatID, TgMessageID: msgID, Kind: "text", Text: p.Text,
 			})

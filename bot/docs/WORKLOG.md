@@ -4,6 +4,35 @@ Newest entry on top. Each entry covers what was done, any decisions, what was ve
 
 ---
 
+## 2026-12-11 — Plan first: audit of the first two real runs, and fewer questions
+- **Audit (requests #3/#4, issues #12/#14 → PRs #13/#15 → v0.15.6/v0.15.7, sent by Harshit as admin):**
+  - Every step worked: plan about 1 min after ✅, items on Telegram, answers logged, `@claude build` carried
+    every decision and Claude followed them (500-char cap, search on notes, Textarea removed).
+  - Both schema changes went through ✅. #14 was a breaking `DROP COLUMN`, which Claude flagged as such.
+  - Demo → 🚀 → release went through on both.
+  - The new `upgrade-snapshot` job committed `v0.15.6.sql` and `v0.15.7.sql` to `main` by itself.
+  - The only log warning was the existing "agent replied without the reply tool".
+- **Problem:** 9 questions over the two plans, and Harshit took Claude's recommendation on 8. The overruled one was
+  the length limit, which was no limit vs 500. Most were settled by conventions (column type, input kind,
+  truncation, sorting) or were housekeeping (tests of a reverted feature, an unused component). The one clearly
+  worth asking was whether to delete the notes typed on v0.15.6.
+- **Tuning (DESIGN §7.5):**
+  - claude.yml P2 now asks only when Harshit could reasonably pick differently *and* a wrong call is costly to
+    undo, and quotes the real questions that should have been assumptions. Usually 0–2 questions, at most 3.
+  - The plan gets an `assumptions` list, shown in the header or the "building now" note, never blocking.
+  - A reply to the header is a note: migration 16 adds `plan_notes` and `plan_header_msg`, and the note goes into
+    the build comment as "Harshit's notes", overriding the assumptions.
+  - Text and voice replies both work.
+  - The final ack says how often Harshit took Claude's pick.
+- **Tests:**
+  - `TestPlanAssumptionsAndNotes` (lifecycle), `TestMigration16AddsPlanNotes` (store).
+  - Runner: `TestPlanAssumptionsShownAndHeaderReplyIsANote` and `TestPlanWithOnlyAssumptionsBuildsAndShowsThem`.
+  - `go test -race ./...` and vet pass.
+- **Not verified for real:** the new prompt's effect is only visible on the next real plans, after it's pushed.
+- **Next:** watch the "Claude's pick" line on the next few requests. If it's still mostly N of N, tighten P2 again.
+
+---
+
 ## 2026-12-10 — Plan first: schema changes and open questions go to Harshit before the build
 - **What went wrong (prod request #2, issue #10 → PR #11 → v0.15.5):** the request needed migration 17
   (`customers.reminder_days`) and had three interpretation calls (due at `>=` vs `>` N days, which order counts,

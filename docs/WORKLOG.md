@@ -32,6 +32,14 @@ Not run in the live app.
 
 ---
 
+## 2026-12-11 — gopal-bot: plan-first audit, fewer questions
+The first two real plans (issues #12, #14) worked end to end, and the snapshot job added v0.15.6/v0.15.7's snapshots.
+The plans over-asked, though: Harshit took Claude's pick on 8 of 9 questions. Claude now asks only what Harshit could
+decide differently *and* is costly to undo, and lists the rest as assumptions, which Harshit can override by replying
+to the plan's header. Details: `bot/docs/WORKLOG.md` (2026-12-11).
+
+---
+
 ## 2026-12-10 — gopal-bot: plan first (schema changes and questions go to Harshit before the build)
 Request #2 (issue #10) shipped migration 17 and three interpretation calls without Harshit's say. Now Claude posts
 a plan before it builds, and a schema change or questions go to Harshit on Telegram. A PR changing `migrate.go`

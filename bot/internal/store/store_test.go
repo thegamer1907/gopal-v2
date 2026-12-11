@@ -507,3 +507,48 @@ func TestPlanItems(t *testing.T) {
 		t.Fatalf("a used %v, b used %v", a.Used, b.Used)
 	}
 }
+
+// Migration 16 adds plan_notes and plan_header_msg to an existing database.
+func TestMigration16AddsPlanNotes(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bot.db")
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := migrations
+	migrations = migrationsUpTo(all, 15)
+	err = migrate(ctx, db)
+	migrations = all
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO users (tg_user_id, role, name, created_at) VALUES (1, 'admin', 'H', 0)`,
+		`INSERT INTO requests (created_by, state, title, created_at, updated_at, plan_comment_id, schema_approved) VALUES (1, 'awaiting_harshit', 'T', 0, 0, 7, 1)`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	db.Close()
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	q := s.Q()
+	x, err := q.RequestByID(ctx, 1)
+	if err != nil || x.State != "awaiting_harshit" || x.PlanCommentID != 7 || !x.SchemaApproved || x.PlanNotes != "" || x.PlanHeaderMsg != 0 {
+		t.Fatalf("%+v %v", x, err)
+	}
+	if err := q.SetRequestBuild(ctx, 1, map[string]any{"plan_notes": "n", "plan_header_msg": 55}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := q.RequestByPlanHeader(ctx, 55); err != nil || !ok || got.ID != 1 || got.PlanNotes != "n" {
+		t.Fatalf("%+v %v %v", got, ok, err)
+	}
+	if _, ok, _ := q.RequestByPlanHeader(ctx, 0); ok {
+		t.Fatal("message 0 matched a request")
+	}
+}

@@ -17,6 +17,9 @@ type SendText struct {
 	ChatID int64  `json:"chat_id"`
 	UserID int64  `json:"user_id"` // users.id of the recipient, for the messages log
 	Text   string `json:"text"`
+	// PlanHeaderFor: this is the header of request N's plan; its message ID is saved so a
+	// reply to it becomes a note for the build.
+	PlanHeaderFor int64 `json:"plan_header_for,omitempty"`
 }
 
 // AgentJob is the payload of an "agent.respond" outbox effect: answer the user's
@@ -164,8 +167,9 @@ func (r *Runner) handleTelegram(ctx context.Context, q *store.Q, it store.InboxI
 		return q.OutboxEnqueue(ctx, fmt.Sprintf("toobig:tg:%d", u.UpdateID), "tg.send_message", []byte(payload))
 	}
 
-	// Harshit's reply to a plan question (typed, or a voice note) is the answer to it.
-	planItem, err := r.repliedPlanItem(ctx, q, role, m)
+	// Harshit's reply to a plan question (typed, or a voice note) is the answer to it; a
+	// reply to the plan's header is a note for the build.
+	planItem, planHeader, err := r.repliedPlan(ctx, q, role, m)
 	if err != nil {
 		return false, err
 	}
@@ -175,7 +179,7 @@ func (r *Runner) handleTelegram(ctx context.Context, q *store.Q, it store.InboxI
 			return q.OutboxEnqueue(ctx, fmt.Sprintf("toolong:tg:%d", u.UpdateID), "tg.send_message", []byte(payload))
 		}
 		job := mustJSON(TranscribeJob{AgentJob: AgentJob{UserID: user.ID, ChatID: m.Chat.ID, Role: role, MessageID: msgID,
-			UpdateID: u.UpdateID, ReplyMode: "voice"}, FileID: m.Voice.FileID, Seconds: m.Voice.Duration, PlanItemID: planItem})
+			UpdateID: u.UpdateID, ReplyMode: "voice"}, FileID: m.Voice.FileID, Seconds: m.Voice.Duration, PlanItemID: planItem, PlanHeaderFor: planHeader})
 		return q.OutboxEnqueue(ctx, fmt.Sprintf("stt:tg:%d", u.UpdateID), "voice.transcribe", []byte(job))
 	}
 	if m.Kind() != "text" {
@@ -189,6 +193,9 @@ func (r *Runner) handleTelegram(ctx context.Context, q *store.Q, it store.InboxI
 	if planItem != 0 && strings.TrimSpace(text) != "" {
 		return true, r.answerPlanText(ctx, q, fmt.Sprintf("planreply:tg:%d", u.UpdateID), m.Chat.ID, user, planItem, text)
 	}
+	if planHeader != 0 && strings.TrimSpace(text) != "" {
+		return true, r.addPlanNote(ctx, q, fmt.Sprintf("plannote:tg:%d", u.UpdateID), m.Chat.ID, user, planHeader, text)
+	}
 	if role == "admin" && strings.HasPrefix(strings.TrimSpace(text), "/") {
 		if handled, err := r.adminCommand(ctx, q, u.UpdateID, user, m.Chat.ID, text); handled || err != nil {
 			return handled, err
@@ -201,17 +208,24 @@ func (r *Runner) handleTelegram(ctx context.Context, q *store.Q, it store.InboxI
 	return q.OutboxEnqueue(ctx, fmt.Sprintf("agent:tg:%d", u.UpdateID), "agent.respond", []byte(mustJSON(agentJob)))
 }
 
-// repliedPlanItem is the plan item Harshit's message replies to (0 if it isn't a reply
-// to one of the plan's questions).
-func (r *Runner) repliedPlanItem(ctx context.Context, q *store.Q, role string, m *telegram.Message) (int64, error) {
+// repliedPlan says what Harshit's message replies to: a plan item (its ID) or a plan's
+// header message (the request's ID); 0, 0 for anything else.
+func (r *Runner) repliedPlan(ctx context.Context, q *store.Q, role string, m *telegram.Message) (item, header int64, err error) {
 	if role != "admin" || m.ReplyTo == nil {
-		return 0, nil
+		return 0, 0, nil
 	}
 	it, err := q.PlanItemByMessage(ctx, m.Chat.ID, m.ReplyTo.MessageID)
-	if errors.Is(err, store.ErrNoPlanItem) {
-		return 0, nil
+	switch {
+	case err == nil:
+		return it.ID, 0, nil
+	case !errors.Is(err, store.ErrNoPlanItem):
+		return 0, 0, err
 	}
-	return it.ID, err
+	req, ok, err := q.RequestByPlanHeader(ctx, m.ReplyTo.MessageID)
+	if err != nil || !ok {
+		return 0, 0, err
+	}
+	return 0, req.ID, nil
 }
 
 // mediaFetch decides, before downloading, what happens to a photo/document: sets the

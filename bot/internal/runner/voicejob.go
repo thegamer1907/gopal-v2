@@ -19,6 +19,8 @@ type TranscribeJob struct {
 	// PlanItemID: the voice note replies to a plan question, so its transcript is
 	// Harshit's answer (no agent turn).
 	PlanItemID int64 `json:"plan_item_id,omitempty"`
+	// PlanHeaderFor: it replies to request N's plan header, so it's a note for the build.
+	PlanHeaderFor int64 `json:"plan_header_for,omitempty"`
 }
 
 // SpeakJob ("tg.send_voice"): synthesize a reply and send it as a voice bubble. The
@@ -87,6 +89,13 @@ func (r *Runner) transcribe(ctx context.Context, it store.OutboxItem) outcome {
 					return err
 				}
 				return r.answerPlanText(ctx, q, fmt.Sprintf("planreply:tg:%d", job.UpdateID), job.ChatID, admin, job.PlanItemID, text)
+			}
+			if job.PlanHeaderFor != 0 {
+				admin, err := q.UserByID(ctx, job.UserID)
+				if err != nil {
+					return err
+				}
+				return r.addPlanNote(ctx, q, fmt.Sprintf("plannote:tg:%d", job.UpdateID), job.ChatID, admin, job.PlanHeaderFor, text)
 			}
 			_, err := q.OutboxEnqueue(ctx, fmt.Sprintf("agent:tg:%d", job.UpdateID), "agent.respond", []byte(mustJSON(job.AgentJob)))
 			return err

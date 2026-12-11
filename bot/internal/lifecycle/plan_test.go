@@ -192,3 +192,43 @@ func TestApproveLiftsSchemaHold(t *testing.T) {
 		t.Fatalf("other stall cleared: %+v", req)
 	}
 }
+
+func TestPlanAssumptionsAndNotes(t *testing.T) {
+	body := PlanMarker + "\n```json\n" + `{"summary":"s","schema_change":{"needed":false,"migration_sql":"","why":""},
+	  "questions":[{"question":"A or B?","options":["A","B"],"recommended":0}],
+	  "assumptions":["  Notes use a textarea like Address  ","Not sortable"]}` + "\n```"
+	p, ok, err := ParsePlan(body)
+	if !ok || err != nil || len(p.Assumptions) != 2 || p.Assumptions[0] != "Notes use a textarea like Address" || p.Items() != 1 {
+		t.Fatalf("%+v %v %v", p, ok, err)
+	}
+	if _, _, err := ParsePlan(strings.Replace(body, `"Not sortable"`, `" "`, 1)); err == nil {
+		t.Fatal("empty assumption accepted")
+	}
+	// Assumptions alone don't make Harshit answer anything.
+	f := setup(t)
+	id := f.planning("T")
+	if out, _ := f.e.PlanReceived(ctx, f.q, id, 5, Plan{Summary: "s", Assumptions: []string{"x"}}); !out.Build {
+		t.Fatalf("assumptions blocked the build: %+v", out)
+	}
+
+	// Notes: only while the plan waits for answers; they add up; a new plan clears them.
+	f = setup(t)
+	id2 := f.building("U")
+	if _, err := f.e.AddPlanNote(ctx, f.q, id2, "use B", "admin"); !isRejection(err) {
+		t.Fatalf("note while building: %v", err)
+	}
+	out, _ := f.e.PlanReceived(ctx, f.q, id2, 950, p)
+	f.e.AddPlanNote(ctx, f.q, id2, "Make it sortable after all", "admin")
+	req, err := f.e.AddPlanNote(ctx, f.q, id2, "  and bold  ", "admin")
+	if err != nil || req.PlanNotes != "Make it sortable after all\nand bold" {
+		t.Fatalf("%+v %v", req, err)
+	}
+	pa, _ := f.e.AnswerPlan(ctx, f.q, out.Prompts[0].Item.ID, "A", false, "admin")
+	if !pa.Done || pa.Request.PlanNotes != "Make it sortable after all\nand bold" {
+		t.Fatalf("notes lost on the last answer: %+v", pa.Request)
+	}
+	f.e.PlanReceived(ctx, f.q, id2, 960, p)
+	if x, _ := f.q.RequestByID(ctx, id2); x.PlanNotes != "" {
+		t.Fatalf("a new plan kept the old notes: %q", x.PlanNotes)
+	}
+}

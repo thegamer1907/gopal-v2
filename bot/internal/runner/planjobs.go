@@ -129,8 +129,8 @@ func (r *Runner) planReceived(ctx context.Context, req store.Request, c github.C
 		key := fmt.Sprintf("req:%d:plan:%d", got.ID, c.ID)
 		switch {
 		case out.Build:
-			if err := r.notifyAdmin(ctx, q, key+":note", fmt.Sprintf("🧭 Claude's plan for request #%d %q: no database change and no questions, so it's building now.\n\n%s\n\n%s",
-				got.ID, got.Title, clip(p.Summary, 1500), c.URL)); err != nil {
+			if err := r.notifyAdmin(ctx, q, key+":note", fmt.Sprintf("🧭 Claude's plan for request #%d %q: no database change and no questions, so it's building now.\n\n%s%s\n\n%s",
+				got.ID, got.Title, clip(p.Summary, 1500), assumptionsText(p.Assumptions, 1500), c.URL)); err != nil {
 				return err
 			}
 			return r.enqueueBuild(ctx, q, got, nil)
@@ -151,9 +151,13 @@ func (r *Runner) askPlan(ctx context.Context, q *store.Q, req store.Request, c g
 	}
 	key := fmt.Sprintf("req:%d:plan:%d", req.ID, c.ID)
 	n := len(prompts)
-	header := fmt.Sprintf("🧭 Claude's plan for request #%d %q needs you before it builds.\n\n%s\n\nPlan: %s\n\nAnswer each of the %d message(s) below: tap a button, or reply to the message with your own words. Claude starts building once all are answered.",
-		req.ID, req.Title, clip(p.Summary, 1500), c.URL, n)
-	if _, err := q.OutboxEnqueue(ctx, key+":ask", "tg.send_message", []byte(mustJSON(SendText{ChatID: admin.TgUserID, UserID: admin.ID, Text: header}))); err != nil {
+	header := fmt.Sprintf("🧭 Claude's plan for request #%d %q needs you before it builds.\n\n%s%s\n\nPlan: %s\n\nAnswer each of the %d message(s) below: tap a button, or reply to the message with your own words. Claude starts building once all are answered.",
+		req.ID, req.Title, clip(p.Summary, 1200), assumptionsText(p.Assumptions, 1500), c.URL, n)
+	if len(p.Assumptions) > 0 {
+		header += " To change any of Claude's own calls, or add an instruction, reply to this message first."
+	}
+	if _, err := q.OutboxEnqueue(ctx, key+":ask", "tg.send_message", []byte(mustJSON(SendText{ChatID: admin.TgUserID, UserID: admin.ID, Text: header,
+		PlanHeaderFor: req.ID}))); err != nil {
 		return err
 	}
 	var items []store.PlanItem
@@ -173,6 +177,34 @@ func (r *Runner) askPlan(ctx context.Context, q *store.Q, req store.Request, c g
 		return err
 	}
 	return nil
+}
+
+// assumptionsText lists the calls Claude made itself (for Harshit's messages).
+func assumptionsText(as []string, max int) string {
+	if len(as) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nClaude decided these itself (not blocking):")
+	for _, a := range as {
+		b.WriteString("\n• " + clip(a, 300))
+	}
+	return clip(b.String(), max)
+}
+
+// pickStats is how often Harshit went with Claude's recommendation: the signal for
+// whether the plan still asks questions Claude could have answered itself.
+func pickStats(items []store.PlanItem) (same, of int) {
+	for _, it := range items {
+		if it.Kind != "question" || it.Recommended < 0 || it.Recommended >= len(it.Options) {
+			continue
+		}
+		of++
+		if it.Answer == it.Options[it.Recommended] {
+			same++
+		}
+	}
+	return same, of
 }
 
 // itemLabel names an item in messages: "the database change", or "Q2".
@@ -231,6 +263,9 @@ func (r *Runner) planAnswered(ctx context.Context, q *store.Q, key string, chatI
 	msg := fmt.Sprintf("Noted for %s: %s", itemLabel(pa.Items, pa.Item), clip(pa.Item.Answer, 300))
 	if pa.Done {
 		msg += fmt.Sprintf("\n\n✅ All answered. Claude is building request #%d now.", pa.Request.ID)
+		if same, of := pickStats(pa.Items); of > 0 {
+			msg += fmt.Sprintf(" You went with Claude's pick on %d of %d question(s).", same, of)
+		}
 	} else {
 		msg += fmt.Sprintf("\n%d left.", left)
 	}
@@ -266,6 +301,20 @@ func (r *Runner) answerPlanText(ctx context.Context, q *store.Q, key string, cha
 	return r.planAnswered(ctx, q, key, chatID, admin, pa)
 }
 
+// addPlanNote records Harshit's reply to the plan header as a note for the build.
+func (r *Runner) addPlanNote(ctx context.Context, q *store.Q, key string, chatID int64, admin store.User, reqID int64, text string) error {
+	ack := "Noted: it goes to Claude with your answers."
+	if _, err := r.Lifecycle.AddPlanNote(ctx, q, reqID, text, fmt.Sprintf("admin:%d", admin.ID)); err != nil {
+		var rej *lifecycle.Rejection
+		if !errors.As(err, &rej) {
+			return err
+		}
+		ack = fmt.Sprintf("That plan is closed (%s). To change something now, comment @claude on the PR or issue.", rej.Reason)
+	}
+	_, err := q.OutboxEnqueue(ctx, key+":ack", "tg.send_message", []byte(mustJSON(SendText{ChatID: chatID, UserID: admin.ID, Text: ack})))
+	return err
+}
+
 // enqueueBuild posts "@claude build" (on the PR if there is one, else the issue) with
 // Harshit's decisions, once per plan.
 func (r *Runner) enqueueBuild(ctx context.Context, q *store.Q, req store.Request, items []store.PlanItem) error {
@@ -283,9 +332,9 @@ func BuildComment(req store.Request, items []store.PlanItem) string {
 	var b strings.Builder
 	b.WriteString("@claude build\n\n")
 	if len(items) == 0 {
-		fmt.Fprintf(&b, "Your plan for #%d has no database change and no open questions, so build the issue's spec now.", req.IssueNumber)
+		fmt.Fprintf(&b, "Your plan for #%d has no database change and no open questions, so build the issue's spec now, as your plan comment on the issue describes (including its assumptions).", req.IssueNumber)
 	} else {
-		fmt.Fprintf(&b, "Harshit answered your plan for #%d. Build the issue's spec now, following these decisions exactly:\n", req.IssueNumber)
+		fmt.Fprintf(&b, "Harshit answered your plan for #%d. Build the issue's spec now, as your plan comment on the issue describes (including its assumptions), following these decisions exactly:\n", req.IssueNumber)
 		for _, it := range items {
 			if it.Kind == "schema" {
 				if it.Approved {
@@ -300,6 +349,12 @@ func BuildComment(req store.Request, items []store.PlanItem) string {
 				b.WriteString(" (Harshit's own words)")
 			}
 			b.WriteByte('\n')
+		}
+	}
+	if strings.TrimSpace(req.PlanNotes) != "" {
+		b.WriteString("\n**Harshit's notes** (these override your plan's assumptions where they differ):\n")
+		for _, l := range strings.Split(strings.TrimSpace(req.PlanNotes), "\n") {
+			fmt.Fprintf(&b, "> %s\n", l)
 		}
 	}
 	b.WriteString("\nDon't make any database change beyond what is approved above. If a new question comes up while you build, post a new plan comment on this issue (same format) and stop.")
