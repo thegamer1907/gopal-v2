@@ -6,6 +6,19 @@ reads the top entry first.
 
 ---
 
+## 2026-12-11 — Customer Notes (issue #12)
+**Did:** optional **Notes** on customers: migration 18 (`customers.notes TEXT NOT NULL DEFAULT ''`, approved by
+Harshit), `db.Customer.Notes` (trimmed, max 500 characters), a 3-row `Textarea` in the Customers add form and
+`EditCustomerDialog` (edit + quick-add), a truncated Notes column with the full text on hover, and search by notes
+(`filterCustomers` in `lib/customers.ts`). Seed: Agarwal General Store has a test note. Tests: `customers_test.go`
+(round trip, cap, migration 18), `seed_test.go` (`TestSeedCustomerNotes`), `customers.test.ts`. Demo
+`e2e/demos/issue-12.mjs`. Docs: FEATURES, DECISIONS, DATA_MODEL, UI. Vitest, the frontend build and Go vet/tests pass.
+Not run in the live app.
+**Next steps:** check the CI demo shots. The release that ships this changes `migrate.go`; the tag's
+`upgrade-snapshot` job adds its snapshot.
+
+---
+
 ## 2026-12-10 — gopal-bot: plan first (schema changes and questions go to Harshit before the build)
 Request #2 (issue #10) shipped migration 17 and three interpretation calls without Harshit's say. Now Claude posts
 a plan before it builds, and a schema change or questions go to Harshit on Telegram. A PR changing `migrate.go`

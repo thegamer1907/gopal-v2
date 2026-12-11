@@ -9,6 +9,8 @@ import {StateCombobox} from '@/components/StateCombobox';
 import {MobileInput} from '@/components/MobileInput';
 import {NumberInput} from '@/components/NumberInput';
 import {reminderDaysFromInput, reminderDaysValid} from '@/lib/lapsedCustomers';
+import {filterCustomers, NOTES_MAX, notesCounter, notesForSave} from '@/lib/customers';
+import {Textarea} from '@/components/ui/textarea';
 import {EditCustomerDialog} from '@/components/EditCustomerDialog';
 import {SortableHeader} from '@/components/SortableHeader';
 import {useTableSort} from '@/hooks/useTableSort';
@@ -53,6 +55,7 @@ export function Customers() {
     const [pincode, setPincode] = useState('');
     const [gstin, setGstin] = useState('');
     const [reminderDays, setReminderDays] = useState('');
+    const [notes, setNotes] = useState('');
     const [error, setError] = useState('');
     const [search, setSearch] = useState('');
     const [editing, setEditing] = useState<db.Customer | null>(null);
@@ -68,7 +71,7 @@ export function Customers() {
     const reminderValid = reminderDaysValid(reminderDays);
     const isValid = name.trim() !== '' && city.trim() !== '' && mobileValid && reminderValid;
     // Dirty (warn before leaving) once any field has content.
-    const fields = [name, nickName, mobile, address1, address2, city, state, pincode, gstin, reminderDays];
+    const fields = [name, nickName, mobile, address1, address2, city, state, pincode, gstin, reminderDays, notes];
     const isDirty = fields.some((v) => v.trim() !== '');
 
     useEffect(() => {
@@ -90,19 +93,8 @@ export function Customers() {
         refresh();
     }, []);
 
-    // Search across every identifying field, not just name.
-    const filtered = useMemo(() => {
-        const q = search.trim().toLowerCase();
-        if (!q) return customers;
-        return customers.filter(
-            (c) =>
-                c.name.toLowerCase().includes(q) ||
-                c.nickName.toLowerCase().includes(q) ||
-                c.city.toLowerCase().includes(q) ||
-                c.mobile.toLowerCase().includes(q) ||
-                c.gstin.toLowerCase().includes(q),
-        );
-    }, [customers, search]);
+    // Search across every identifying field and the Notes, not just name.
+    const filtered = useMemo(() => filterCustomers(customers, search), [customers, search]);
 
     const {sorted, sortKey, sortDir, toggle} = useTableSort(
         filtered,
@@ -134,6 +126,7 @@ export function Customers() {
                 gstin: gstin.trim(),
                 mobile: mobile.trim(),
                 reminderDays: reminderDaysFromInput(reminderDays),
+                notes: notesForSave(notes),
             };
             await AddCustomer(customer as db.Customer);
             setName('');
@@ -146,6 +139,7 @@ export function Customers() {
             setPincode('');
             setGstin('');
             setReminderDays('');
+            setNotes('');
             await refresh();
         } catch (e: any) {
             setError(String(e));
@@ -264,6 +258,19 @@ export function Customers() {
                                     <p className="text-xs text-destructive">Reminder days must be at least 1.</p>
                                 )}
                             </div>
+                            <div className="grid gap-2 sm:col-span-2 lg:col-span-3">
+                                <Label htmlFor="notes">Notes</Label>
+                                <Textarea
+                                    id="notes"
+                                    data-testid="customer-notes"
+                                    rows={3}
+                                    maxLength={NOTES_MAX}
+                                    placeholder="Anything to remember about this customer (optional)"
+                                    value={notes}
+                                    onChange={(e) => setNotes(e.target.value)}
+                                />
+                                <p className="text-right text-xs text-muted-foreground">{notesCounter(notes)}</p>
+                            </div>
                         </div>
                         <div className="flex items-center gap-3">
                             <Button type="submit" disabled={!isValid}>
@@ -321,6 +328,7 @@ export function Customers() {
                                         <SortableHeader label="GSTIN" sortKey="gstin" activeKey={sortKey} dir={sortDir} onSort={toggle}/>
                                         <SortableHeader label="Mobile" sortKey="mobile" activeKey={sortKey} dir={sortDir} onSort={toggle}/>
                                         <SortableHeader label="Reminder days" sortKey="reminderDays" activeKey={sortKey} dir={sortDir} onSort={toggle} align="right"/>
+                                        <TableHead data-testid="customer-notes-header">Notes</TableHead>
                                         <TableHead className="w-24 pr-4 text-right">Actions</TableHead>
                                     </TableRow>
                                 </TableHeader>
@@ -337,6 +345,16 @@ export function Customers() {
                                             <TableCell>{c.mobile}</TableCell>
                                             <TableCell className="text-right tabular-nums" data-testid={`customer-reminder-days-${c.id}`}>
                                                 {c.reminderDays ?? ''}
+                                            </TableCell>
+                                            {/* One line, cut off with "…"; the full text shows on hover. */}
+                                            <TableCell className="max-w-56 text-muted-foreground">
+                                                <div
+                                                    className="truncate"
+                                                    title={c.notes || undefined}
+                                                    data-testid={`customer-notes-${c.id}`}
+                                                >
+                                                    {c.notes}
+                                                </div>
                                             </TableCell>
                                             <TableCell className="pr-4 text-right">
                                                 <div className="flex justify-end gap-1">

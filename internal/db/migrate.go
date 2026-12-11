@@ -192,6 +192,12 @@ var migrations = []migration{
 		id:  17,
 		sql: `ALTER TABLE customers ADD COLUMN reminder_days INTEGER;`,
 	},
+	// Optional free-text Notes on a customer (issue #12). '' = no notes, so every existing
+	// customer reads back with empty notes. Capped at NotesMaxLen characters by the app.
+	{
+		id:  18,
+		sql: `ALTER TABLE customers ADD COLUMN notes TEXT NOT NULL DEFAULT '';`,
+	},
 }
 
 // backfillDeliveryNumbersSQL numbers the already-delivered orders 1..N in id order. Keyed
