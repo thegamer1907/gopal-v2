@@ -1514,3 +1514,16 @@ have to re-litigate.
   customers lapsed for months, defeating the setting. Don't remind me is applied before everything, as before.
 - **Bindings:** `frontend/wailsjs/go/models.ts` was updated by hand (`reminderDays?: number`), matching what
   `wails generate module` emits for a `*int64` field, because the CI job has no Wails CLI.
+
+### 2026-12-10 — Release upgrade snapshots are added by CI, not by hand
+- **Why:** v0.15.5 (issue #10) added migration 17, but no `internal/db/testdata/upgrade/v0.15.5.sql` was committed.
+  The "add the snapshot before tagging" step was manual, and gopal-bot tags releases itself, so nobody ran it.
+- **What a missing snapshot costs:** nothing breaks today, and the client's database isn't affected. The upgrade
+  check (`TestUpgradeFromReleaseSnapshots`, in every CI run) just never tests later migrations against a database as
+  v0.15.5 left it, with customers that have `reminder_days` set. A future migration that rebuilds `customers` or
+  trips on that column would pass CI and only fail on the client's machine at launch.
+- **Decision:** `build-windows.yml` has an `upgrade-snapshot` job on every `v*` tag. If `internal/db/migrate.go`
+  changed since the previous `v*` tag and the snapshot isn't on `main` yet, it runs `go run ./cmd/seed -snapshot
+  <tag>` on the tagged code and commits it to `main` as github-actions (main isn't protected). Adding one by hand
+  before tagging still works: the job then skips. v0.15.5's snapshot was backfilled from `main`, whose app code is
+  still exactly v0.15.5. Only the `applied_at` timestamps differ between runs.

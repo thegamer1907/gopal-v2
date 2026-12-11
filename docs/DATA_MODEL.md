@@ -31,8 +31,9 @@ keep it in sync with the Go DB layer.
 > snapshots of a database as each release leaves it (fake seed data, text SQL).
 > `TestUpgradeFromReleaseSnapshots` loads each one, runs today's migrations on it, and fails
 > if any table loses a row or the app can't read it back. It runs in `go test ./internal/...`
-> locally and in `ci.yml`. **At every release that changes the schema, add a snapshot:**
-> `go run ./cmd/seed -snapshot vX.Y.Z` (on the release commit), then commit it.
+> locally and in `ci.yml`. **Every release that changes the schema gets a snapshot:** the `upgrade-snapshot` job
+> in `build-windows.yml` runs `go run ./cmd/seed -snapshot vX.Y.Z` on the tag and commits it to `main` (since
+> 2026-12-10; v0.15.5 was backfilled). Adding it by hand before tagging still works; the job then skips.
 
 ---
 

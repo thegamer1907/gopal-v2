@@ -99,8 +99,9 @@ loss (see `docs/DATA_MODEL.md`). Only tell the user to reset/wipe their DB for a
 local, no-real-data-yet dev scenario — **never** as the answer to shipping a schema change
 to the client; a genuinely breaking change (rename/drop/retype a column) needs a real
 migration instead, since the client's data must not be lost.
-If the release changed `internal/db/migrate.go`, also add its upgrade snapshot before tagging:
-`go run ./cmd/seed -snapshot vX.Y.Z`, then commit `internal/db/testdata/upgrade/vX.Y.Z.sql`. CI then
+If the release changed `internal/db/migrate.go`, it needs an upgrade snapshot
+(`internal/db/testdata/upgrade/vX.Y.Z.sql`). `build-windows.yml`'s `upgrade-snapshot` job adds it to `main` on the tag
+push (gopal-bot tags releases itself), or add it by hand first with `go run ./cmd/seed -snapshot vX.Y.Z`. CI then
 checks every later migration against a database shaped like that release (`docs/DATA_MODEL.md`).
 
 **CI (`.github/workflows/ci.yml`: every PR, pushes to main, and by hand via Actions → CI → Run workflow):**
