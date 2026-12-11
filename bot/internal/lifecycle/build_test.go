@@ -5,13 +5,18 @@ import (
 	"testing"
 )
 
-// building returns a request in the build slot (proposed, then ✅).
+// building returns a request in the build slot (proposed, ✅, then a plan with
+// nothing to decide).
 func (f *fx) building(title string) int64 {
 	f.t.Helper()
 	_, b := f.proposed(title)
 	res, err := f.e.Tap(ctx, f.q, b["spec_ok"], f.dad, "client")
-	if err != nil || res.Request.State != "building" {
-		f.t.Fatalf("building: %+v %v", res, err)
+	if err != nil || res.Request.State != "planning" {
+		f.t.Fatalf("planning: %+v %v", res, err)
+	}
+	out, err := f.e.PlanReceived(ctx, f.q, res.Request.ID, 900, Plan{Summary: "just do it"})
+	if err != nil || out.Request.State != "building" || !out.Build {
+		f.t.Fatalf("building: %+v %v", out, err)
 	}
 	return res.Request.ID
 }
@@ -77,7 +82,7 @@ func TestShipTapAndMergeRelease(t *testing.T) {
 		t.Fatalf("%+v %v", req, err)
 	}
 	req, next, err := f.e.Released(ctx, f.q, id, "https://rel")
-	if err != nil || req.State != "released" || req.ReleaseURL != "https://rel" || next == nil || next.Title != "Second" || next.State != "building" {
+	if err != nil || req.State != "released" || req.ReleaseURL != "https://rel" || next == nil || next.Title != "Second" || next.State != "planning" {
 		t.Fatalf("%+v %+v %v", req, next, err)
 	}
 	if _, _, err := f.e.Released(ctx, f.q, id, "x"); !isRejection(err) {

@@ -360,12 +360,14 @@ func newToken() string {
 
 // TapResult says what a tap did.
 type TapResult struct {
-	Kind    string        // spec_ok | spec_more | spec_change | cancel_ok | cancel_no | ship_ok | ship_change
+	Kind    string        // spec_ok | spec_more | spec_change | cancel_ok | cancel_no | ship_ok | ship_change | plan_answer
 	Request store.Request // after the transition
 	From    string        // state before
-	// Start is set when a request entered building (T4 directly, or T5 after a cancel
-	// freed the slot): the caller creates its GitHub issue.
+	// Start is set when a request got the build slot (planning: T4 directly, or T5 after
+	// a cancel freed it): the caller creates its GitHub issue.
 	Start *store.Request
+	// Plan is set for plan_answer: what Harshit's answer did.
+	Plan *PlanAnswer
 }
 
 // Tap handles a button press (T3, T4, T19). role is the tapper's role ("client" or
@@ -402,6 +404,8 @@ func (e Engine) Tap(ctx context.Context, q *store.Q, token string, tapperUserID 
 		if req.State != "demo_sent" || c.BoundTo != req.HeadSHA {
 			return res, ErrStaleButton
 		}
+	case "plan_answer": // its own path: answering one item leaves the others' buttons working
+		return e.planTap(ctx, q, c, res, role, actor)
 	default:
 		return res, ErrStaleButton
 	}
@@ -418,12 +422,12 @@ func (e Engine) Tap(ctx context.Context, q *store.Q, token string, tapperUserID 
 
 	to := req.State
 	switch c.Kind {
-	case "spec_ok": // T4
+	case "spec_ok": // T4: Claude plans first
 		active, busy, err := q.ActiveRequest(ctx)
 		if err != nil {
 			return res, err
 		}
-		to = "building"
+		to = "planning"
 		if busy && active.ID != req.ID {
 			to = "queued"
 		}
@@ -448,7 +452,7 @@ func (e Engine) Tap(ctx context.Context, q *store.Q, token string, tapperUserID 
 	if res.Request, err = q.RequestByID(ctx, req.ID); err != nil {
 		return res, err
 	}
-	if to == "building" {
+	if to == "planning" {
 		r := res.Request
 		res.Start = &r
 	}
@@ -493,17 +497,17 @@ func (e Engine) Close(ctx context.Context, q *store.Q, requestID int64, to, acto
 	return req, next, err
 }
 
-// startNext is T5: the oldest queued request enters building.
+// startNext is T5: the oldest queued request gets the build slot (planning first).
 func (e Engine) startNext(ctx context.Context, q *store.Q, actor string) (*store.Request, error) {
 	queued, err := q.QueuedRequests(ctx)
 	if err != nil || len(queued) == 0 {
 		return nil, err
 	}
 	next := queued[0]
-	if err := q.SetRequestState(ctx, next.ID, "building"); err != nil {
+	if err := q.SetRequestState(ctx, next.ID, "planning"); err != nil {
 		return nil, err
 	}
-	if err := q.AddRequestEvent(ctx, next.ID, actor, "start_from_queue", "queued", "building", ""); err != nil {
+	if err := q.AddRequestEvent(ctx, next.ID, actor, "start_from_queue", "queued", "planning", ""); err != nil {
 		return nil, err
 	}
 	r, err := q.RequestByID(ctx, next.ID)

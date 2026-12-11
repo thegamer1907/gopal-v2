@@ -48,6 +48,9 @@ type Message struct {
 	Photo        []PhotoSize      `json:"photo"`
 	Document     *Document        `json:"document"`
 	MediaGroupID string           `json:"media_group_id"` // set on each item of an album
+	// ReplyTo is the message this one replies to (Harshit answers a plan question by
+	// replying to it). Telegram doesn't nest it further.
+	ReplyTo *Message `json:"reply_to_message"`
 }
 
 // PhotoSize is one size of a photo; Telegram sends several, smallest first.

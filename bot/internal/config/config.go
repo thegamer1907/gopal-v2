@@ -36,9 +36,10 @@ type Config struct {
 	VoiceMaxSeconds int    // longer voice notes are rejected (default 300)
 
 	// GitHub App (M5). Empty AppID: no issues are created; confirmed specs go to the admin.
-	GitHubAppID   string
-	GitHubKeyPath string // PEM file of the App's private key (secret)
-	GitHubRepo    string // owner/name, default thegamer1907/gopal-v2
+	GitHubAppID    string
+	GitHubKeyPath  string // PEM file of the App's private key (secret)
+	GitHubRepo     string // owner/name, default thegamer1907/gopal-v2
+	GitHubAppLogin string // the App's bot login; only its comments can carry Claude's plan
 	// GitHubEventsURL is a smee.io channel relaying the App's webhooks (M6). Optional:
 	// without it the bot still checks GitHub every ReconcileEvery.
 	GitHubEventsURL string
@@ -80,6 +81,7 @@ func Load(getenv func(string) string) (Config, error) {
 		GitHubAppID:     strings.TrimSpace(getenv("GITHUB_APP_ID")),
 		GitHubKeyPath:   strings.TrimSpace(getenv("GITHUB_APP_PRIVATE_KEY")),
 		GitHubRepo:      orDefault(getenv("GITHUB_REPO"), "thegamer1907/gopal-v2"),
+		GitHubAppLogin:  orDefault(getenv("GITHUB_APP_LOGIN"), "gopal-v2-bot[bot]"),
 		GitHubEventsURL: strings.TrimSpace(getenv("GITHUB_EVENTS_URL")),
 
 		TelegramMode:          orDefault(getenv("TELEGRAM_MODE"), "polling"),

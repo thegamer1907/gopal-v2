@@ -26,6 +26,8 @@ type GitHubAPI interface {
 	RunArtifact(ctx context.Context, runID int64, name string) (github.Artifact, bool, error)
 	DownloadArtifact(ctx context.Context, id int64) ([]byte, error)
 	CreateComment(ctx context.Context, number int64, body string) (github.Comment, error)
+	Comments(ctx context.Context, number int64) ([]github.Comment, error)
+	PRPatch(ctx context.Context, number int64, path string) (string, bool, error)
 	Merge(ctx context.Context, number int64, sha, title string) (string, error)
 	Tags(ctx context.Context) ([]string, error)
 	CreateTag(ctx context.Context, tag, sha string) error

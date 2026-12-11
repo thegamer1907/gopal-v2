@@ -108,11 +108,11 @@ func TestProposeNeedsCompleteSpec(t *testing.T) {
 	}
 }
 
-func TestSpecOkStartsBuildingOrQueues(t *testing.T) {
+func TestSpecOkStartsPlanningOrQueues(t *testing.T) {
 	f := setup(t)
 	req, b := f.proposed("First")
 	res, err := f.e.Tap(ctx, f.q, b["spec_ok"], f.dad, "client")
-	if err != nil || res.Request.State != "building" || res.Start == nil || res.Start.ID != req.ID {
+	if err != nil || res.Request.State != "planning" || res.Start == nil || res.Start.ID != req.ID {
 		t.Fatalf("%+v %v", res, err)
 	}
 	// Double tap: the same button is now used.
@@ -131,7 +131,7 @@ func TestSpecOkStartsBuildingOrQueues(t *testing.T) {
 	}
 	// /done on the first starts the second (T5).
 	_, next, err := f.e.Close(ctx, f.q, req.ID, "released", "admin")
-	if err != nil || next == nil || next.ID != res2.Request.ID || next.State != "building" {
+	if err != nil || next == nil || next.ID != res2.Request.ID || next.State != "planning" {
 		t.Fatalf("next %+v err %v", next, err)
 	}
 }
@@ -191,7 +191,7 @@ func TestAskCancelAndDecline(t *testing.T) {
 	if _, err := f.e.Tap(ctx, f.q, cb["cancel_no"], f.dad, "client"); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := f.e.Tap(ctx, f.q, rb["spec_ok"], f.dad, "client"); err != nil || res.Request.State != "building" {
+	if res, err := f.e.Tap(ctx, f.q, rb["spec_ok"], f.dad, "client"); err != nil || res.Request.State != "planning" {
 		t.Fatalf("read-back after decline: %+v %v", res, err)
 	}
 	// Cancelling the request being built frees the slot for the queue.
@@ -311,7 +311,7 @@ func TestBundleMoreTapThenAddAndConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err = f.e.Tap(ctx, f.q, b2["spec_ok"], f.dad, "client")
-	if err != nil || res.Request.State != "building" || res.Start == nil || res.Start.ID != req.ID {
+	if err != nil || res.Request.State != "planning" || res.Start == nil || res.Start.ID != req.ID {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if s := f.spec(res.Request); len(s.Changes) != 2 {

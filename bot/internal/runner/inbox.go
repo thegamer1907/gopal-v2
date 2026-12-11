@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -163,13 +164,18 @@ func (r *Runner) handleTelegram(ctx context.Context, q *store.Q, it store.InboxI
 		return q.OutboxEnqueue(ctx, fmt.Sprintf("toobig:tg:%d", u.UpdateID), "tg.send_message", []byte(payload))
 	}
 
+	// Harshit's reply to a plan question (typed, or a voice note) is the answer to it.
+	planItem, err := r.repliedPlanItem(ctx, q, role, m)
+	if err != nil {
+		return false, err
+	}
 	if m.Voice != nil && r.Voice != nil {
 		if m.Voice.Duration > r.MaxVoiceSeconds {
 			payload := mustJSON(SendText{ChatID: m.Chat.ID, UserID: user.ID, Text: tooLong[role]})
 			return q.OutboxEnqueue(ctx, fmt.Sprintf("toolong:tg:%d", u.UpdateID), "tg.send_message", []byte(payload))
 		}
 		job := mustJSON(TranscribeJob{AgentJob: AgentJob{UserID: user.ID, ChatID: m.Chat.ID, Role: role, MessageID: msgID,
-			UpdateID: u.UpdateID, ReplyMode: "voice"}, FileID: m.Voice.FileID, Seconds: m.Voice.Duration})
+			UpdateID: u.UpdateID, ReplyMode: "voice"}, FileID: m.Voice.FileID, Seconds: m.Voice.Duration, PlanItemID: planItem})
 		return q.OutboxEnqueue(ctx, fmt.Sprintf("stt:tg:%d", u.UpdateID), "voice.transcribe", []byte(job))
 	}
 	if m.Kind() != "text" {
@@ -179,6 +185,9 @@ func (r *Runner) handleTelegram(ctx context.Context, q *store.Q, it store.InboxI
 		}
 		payload := mustJSON(SendText{ChatID: m.Chat.ID, UserID: user.ID, Text: reply})
 		return q.OutboxEnqueue(ctx, fmt.Sprintf("notyet:tg:%d", u.UpdateID), "tg.send_message", []byte(payload))
+	}
+	if planItem != 0 && strings.TrimSpace(text) != "" {
+		return true, r.answerPlanText(ctx, q, fmt.Sprintf("planreply:tg:%d", u.UpdateID), m.Chat.ID, user, planItem, text)
 	}
 	if role == "admin" && strings.HasPrefix(strings.TrimSpace(text), "/") {
 		if handled, err := r.adminCommand(ctx, q, u.UpdateID, user, m.Chat.ID, text); handled || err != nil {
@@ -190,6 +199,19 @@ func (r *Runner) handleTelegram(ctx context.Context, q *store.Q, it store.InboxI
 		return q.OutboxEnqueue(ctx, fmt.Sprintf("start:tg:%d", u.UpdateID), "tg.send_message", []byte(payload))
 	}
 	return q.OutboxEnqueue(ctx, fmt.Sprintf("agent:tg:%d", u.UpdateID), "agent.respond", []byte(mustJSON(agentJob)))
+}
+
+// repliedPlanItem is the plan item Harshit's message replies to (0 if it isn't a reply
+// to one of the plan's questions).
+func (r *Runner) repliedPlanItem(ctx context.Context, q *store.Q, role string, m *telegram.Message) (int64, error) {
+	if role != "admin" || m.ReplyTo == nil {
+		return 0, nil
+	}
+	it, err := q.PlanItemByMessage(ctx, m.Chat.ID, m.ReplyTo.MessageID)
+	if errors.Is(err, store.ErrNoPlanItem) {
+		return 0, nil
+	}
+	return it.ID, err
 }
 
 // mediaFetch decides, before downloading, what happens to a photo/document: sets the

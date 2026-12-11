@@ -16,6 +16,9 @@ type TranscribeJob struct {
 	AgentJob
 	FileID  string `json:"file_id"`
 	Seconds int    `json:"seconds"`
+	// PlanItemID: the voice note replies to a plan question, so its transcript is
+	// Harshit's answer (no agent turn).
+	PlanItemID int64 `json:"plan_item_id,omitempty"`
 }
 
 // SpeakJob ("tg.send_voice"): synthesize a reply and send it as a voice bubble. The
@@ -77,6 +80,13 @@ func (r *Runner) transcribe(ctx context.Context, it store.OutboxItem) outcome {
 			}
 			if err := q.SetTranscript(ctx, job.MessageID, text, tr.Lang); err != nil {
 				return err
+			}
+			if job.PlanItemID != 0 {
+				admin, err := q.UserByID(ctx, job.UserID)
+				if err != nil {
+					return err
+				}
+				return r.answerPlanText(ctx, q, fmt.Sprintf("planreply:tg:%d", job.UpdateID), job.ChatID, admin, job.PlanItemID, text)
 			}
 			_, err := q.OutboxEnqueue(ctx, fmt.Sprintf("agent:tg:%d", job.UpdateID), "agent.respond", []byte(mustJSON(job.AgentJob)))
 			return err

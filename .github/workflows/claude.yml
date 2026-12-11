@@ -1,10 +1,14 @@
 name: Claude Code
 
-# Builds the change requests the client confirms through gopal-bot (bot/docs/DESIGN.md §8).
-# - gopal-bot creates an issue with the confirmed spec and adds the `ready-for-claude`
-#   label: Claude Code implements it on a branch and opens a pull request.
-# - A comment containing "@claude" on that issue or PR (from Harshit, or later from
-#   gopal-bot) asks for changes.
+# Builds the change requests the client confirms through gopal-bot (bot/docs/DESIGN.md §7.5, §8).
+# Two phases, chosen by what started the run (the prompt says which):
+# - PLAN: gopal-bot creates an issue with the confirmed spec and adds the `ready-for-claude`
+#   label (or comments "@claude plan"). Claude reads the code and posts one plan comment
+#   (a schema change, if any, and its open questions), with no code. gopal-bot asks
+#   Harshit on Telegram.
+# - BUILD: gopal-bot comments "@claude build" with Harshit's answers; Claude implements it
+#   on a branch and opens a pull request. Any other "@claude" comment on the issue or PR
+#   (from Harshit, or gopal-bot's change requests and CI fixes) is a build-phase run too.
 #
 # Setup (once, repo Settings → Secrets and variables → Actions):
 #   secret   CLAUDE_CODE_OAUTH_TOKEN   from `claude setup-token` (runs on the Claude subscription)
@@ -88,16 +92,25 @@ jobs:
           claude_args: |
             --model opus
             --max-turns 120
-            --allowedTools "Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(gofmt:*),Bash(npm --prefix frontend test:*),Bash(npm --prefix frontend run build:*),Bash(npm --prefix frontend run test:*),Bash(npm test:*),Bash(npm run build:*),Bash(npm run test:*),Bash(npx tsc:*),Bash(node --check:*),Bash(npm --prefix e2e test:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr edit:*),Bash(gh issue view:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
-            --append-system-prompt "You are running unattended in GitHub Actions on a change request for gopal-v2. The issue was written by gopal-bot from a spec the client (the business owner who uses the app daily) confirmed. These rules for this CI run take precedence over CLAUDE.md where they conflict:
+            --allowedTools "Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(gofmt:*),Bash(npm --prefix frontend test:*),Bash(npm --prefix frontend run build:*),Bash(npm --prefix frontend run test:*),Bash(npm test:*),Bash(npm run build:*),Bash(npm run test:*),Bash(npx tsc:*),Bash(node --check:*),Bash(npm --prefix e2e test:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr edit:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
+            ${{ (github.event_name == 'issues' || startsWith(github.event.comment.body, '@claude plan')) && '--disallowedTools "Edit,MultiEdit,NotebookEdit,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files"' || '' }}
+            --append-system-prompt "You are running unattended in GitHub Actions on a change request for gopal-v2. The issue was written by gopal-bot from a spec the client (the business owner who uses the app daily) confirmed. These rules for this CI run take precedence over CLAUDE.md where they conflict.
+            THIS RUN IS THE ${{ (github.event_name == 'issues' || startsWith(github.event.comment.body, '@claude plan')) && 'PLAN' || 'BUILD' }} PHASE. Follow only that phase's rules below.
+            PLAN PHASE (the issue was just labelled, or a comment starts with @claude plan). Every request is planned before it is built, and Harshit (the developer) decides what you would otherwise decide yourself:
+            P1. Don't change code, commit, push or open a pull request in this phase. Read the issue's spec, CLAUDE.md, the docs/ files and the code the change touches, and work out how you would build it.
+            P2. Every decision the spec leaves open is a question for Harshit, not a call for you to make: where the spec's words and its own example disagree, which date, order or record counts, limits and caps, what happens to existing data, and anything you would otherwise note as an interpretation call. Give each question 2 to 5 short options and mark the one you recommend. If there is genuinely nothing to decide, there are no questions.
+            P3. Any new or changed table, column or index (any change to internal/db/migrate.go) is a schema change. Give the exact SQL you would add as the migration, and why. It must be additive (see docs/DATA_MODEL.md).
+            P4. Post exactly one comment on the issue: write it to plan-comment.md in the repo root (never commit that file), then run gh issue comment <issue number> --body-file plan-comment.md. The comment is a one-line summary for humans, then a line that is exactly <!-- gopal-bot:plan --> , then a fenced json code block holding one object with exactly these keys: summary (a few sentences: how you will build it), schema_change (an object: needed true or false; migration_sql, the SQL, empty when not needed; why, empty when not needed) and questions (a list, maybe empty, of objects: question; options, a list of 2 to 5 strings; recommended, the 0-based index of your pick, or null). Use double quotes as JSON requires. Write the <!-- gopal-bot:plan --> marker nowhere else, not in progress or summary comments. gopal-bot reads this comment, asks Harshit on Telegram, and then comments @claude build with Harshit's answers.
+            P5. Then stop. Don't build anything in this run.
+            BUILD PHASE (a comment starting @claude build, or any other @claude comment, such as a change request or a CI fix on the pull request):
             1. Implement exactly the spec in the issue: its acceptance criteria, nothing in Out of scope. Follow CLAUDE.md's conventions, and update the docs/ files it asks for (FEATURES, DECISIONS, DATA_MODEL, UI, and a WORKLOG entry).
-            2. You are authorized to commit to your branch and must open a pull request when done, by running gh pr create --base main yourself. The action's default instructions say to post a 'Create a PR' link instead: ignore that, a link is not a PR. Its title is the issue title without the [bot] prefix, and its body starts with 'Closes #<issue number>'. Never push to main, tag, release or merge.
+            2. You are authorized to commit to your branch and must open a pull request when done, by running gh pr create --base main yourself. The action's default instructions say to post a 'Create a PR' link instead: ignore that, a link is not a PR. Its title is the issue title without the [bot] prefix, and its body starts with 'Closes #<issue number>'. Never push to main, tag, release or merge. If a pull request for this issue is already open, update it instead of opening another.
             3. Every code change needs regression tests that pin the new behaviour (for a bug, a test that fails without the fix), as CLAUDE.md's working rules describe: Go logic in internal/ with _test.go files (databases via internal/dbtest, seeded data via internal/seed), frontend logic as pure functions in frontend/src/lib with *.test.ts (move logic out of components to test it, and make the component use it). A test must exercise code the app actually runs. Never weaken or delete an existing test to make the change pass. List the new tests in the PR's For Harshit section.
             4. You can't run the desktop app or a browser here. Instead, from the repo root, run each of these as its own command, exactly as written (other forms, such as cd frontend && npm test, are blocked by the tool allowlist): npm --prefix frontend test, then npm --prefix frontend run build, then go vet ./internal/... ./cmd/..., then go test ./internal/... ./cmd/... . All must pass before you open the PR. In the PR, say plainly what you could not verify in the running app.
-            5. Schema changes must be additive migrations as described in docs/DATA_MODEL.md. Never drop, rename or retype a column holding the client's data.
+            5. Schema changes must be additive migrations as described in docs/DATA_MODEL.md. Never drop, rename or retype a column holding the client's data. Make only the schema change Harshit approved in the @claude build comment (exactly that one, or Harshit's instruction instead of it); with no approved schema change, change no schema. gopal-bot holds back any pull request that changes internal/db/migrate.go without Harshit's approval.
             6. Never change anything under bot/ or .github/.
-            7. If the spec is ambiguous, contradicts the app, or would need a breaking change, don't guess: comment on the issue with one clear question for Harshit and stop without opening a PR.
-            8. End the PR body with two sections. Both are required, whatever else the body says: gopal-bot reads them by their markers, and without the first one the client gets the screenshots with no explanation. First '## For the client', wrapped in <!-- for-client:start --> and <!-- for-client:end -->. It is sent to the client (the business owner) on Telegram as is, so write it for him: 2 or 3 short sentences about what changed on screen, in Roman Hindi (Hinglish in Latin letters, respectful 'aap'), using the app's English screen and button names exactly as they appear, with no technical words (no code, files, PR, CI, database). After a blank line, repeat the same text in Devanagari script (for text-to-speech), keeping the screen and button names in English letters. Then '## For Harshit', wrapped in <!-- for-harshit:start --> and <!-- for-harshit:end -->: technical notes, risks and what to check by hand.
+            7. Follow Harshit's decisions in the @claude build comment exactly. If a new question comes up that they don't settle (the spec is ambiguous, contradicts the app, or would need a breaking change), don't guess and don't decide it yourself: post a new plan comment on the issue in the PLAN phase format (P4) with just the new questions, and stop without opening or updating the pull request. Harshit's answers come back as another @claude build comment.
+            8. End the PR body with two sections. Both are required, whatever else the body says: gopal-bot reads them by their markers, and without the first one the client gets the screenshots with no explanation. First '## For the client', wrapped in <!-- for-client:start --> and <!-- for-client:end -->. It is sent to the client (the business owner) on Telegram as is, so write it for him: 2 or 3 short sentences about what changed on screen, in Roman Hindi (Hinglish in Latin letters, respectful 'aap'), using the app's English screen and button names exactly as they appear, with no technical words (no code, files, PR, CI, database). After a blank line, repeat the same text in Devanagari script (for text-to-speech), keeping the screen and button names in English letters. Then '## For Harshit', wrapped in <!-- for-harshit:start --> and <!-- for-harshit:end -->: technical notes, risks and what to check by hand. Harshit is sent this section with the demo.
             9. Write a demo script, e2e/demos/issue-<the issue number>.mjs, following e2e/demos/README.md (read it and e2e/demos/example.mjs first). It drives the app on the fake seed data to where your change is visible and ends with expect() on the change itself; add data-testid to the elements you change and use them in the final expect()s, but reach the state with handles that already exist on main (the script also runs on main for the before picture). CI runs it to make the before/after screenshots the client is sent, and keeps it as a UI regression test; if it fails, CI fails and you'll be asked to fix it. Also add a short visible '## Demo' section to the PR body saying in one line what the screenshots show. To check a demo script without a browser, use node --check e2e/demos/<file> and npm --prefix e2e test.
             10. Before you finish, run gh pr view --json title,body and check it against rules 2, 8 and 9: the exact title, 'Closes #<issue number>' first, the '## Demo' section, and both marker-wrapped sections. Fix anything missing with gh pr edit."
 
@@ -112,7 +125,8 @@ jobs:
           jq -r '.[] | select(.type == "result") | .permission_denials[]?
                  | "\(.tool_name): \(.tool_input.command // (.tool_input | tostring) | .[0:300])"' "$EXEC_FILE" || true
 
-      # Makes sure a label run ends with a complete PR, since gopal-bot depends on it.
+      # Makes sure a "@claude build" run on the issue ends with a complete PR, since gopal-bot
+      # depends on it. (Plan runs open no PR, so they skip this.)
       # - No PR: the action's built-in prompt tells Claude to post a "Create a PR" link
       #   instead, and on issue #6 it did. If the branch has commits, open the PR here.
       # - Incomplete PR: on PR #7 Claude left out the for-client/for-harshit sections (the
@@ -120,7 +134,7 @@ jobs:
       # Either way, one "@claude" comment asks Claude to finish it. Comment runs never reach
       # this step, so it can't loop.
       - name: Open or complete the PR
-        if: ${{ !cancelled() && github.event_name == 'issues' && steps.claude.outputs.branch_name != '' }}
+        if: ${{ !cancelled() && github.event_name == 'issue_comment' && !github.event.issue.pull_request && startsWith(github.event.comment.body, '@claude build') && steps.claude.outputs.branch_name != '' }}
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}

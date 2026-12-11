@@ -32,7 +32,7 @@ type IssueJob struct {
 
 var tapReplies = map[string]map[string]string{
 	"client": {
-		"building":    "Theek hai! 👍 Kaam shuru ho gaya. Taiyaar hone par main aapko bataunga.",
+		"planning":    "Theek hai! 👍 Kaam shuru ho gaya. Taiyaar hone par main aapko bataunga.",
 		"queued":      "Theek hai! 👍 Ye abhi chal rahe kaam ke baad shuru hoga.",
 		"spec_change": "Bataiye kya badalna hai, bol kar ya likh kar.",
 		"spec_more":   "Boliye, aur kya badalna hai? Bol kar ya likh kar bataiye.",
@@ -43,7 +43,7 @@ var tapReplies = map[string]map[string]string{
 		"stale":       "Ye button purana hai. Naya wala dekhiye.",
 	},
 	"admin": {
-		"building":    "Confirmed. Creating the GitHub issue…",
+		"planning":    "Confirmed. Creating the GitHub issue; Claude plans first…",
 		"queued":      "Confirmed and queued behind the request being built.",
 		"spec_change": "OK, tell me what to change.",
 		"spec_more":   "OK, what else should go in this request?",
@@ -56,7 +56,7 @@ var tapReplies = map[string]map[string]string{
 }
 
 var tapLabels = map[string]string{"spec_ok": "✅ confirm", "spec_more": "➕ add another change", "spec_change": "✏️ change", "cancel_ok": "❌ drop/cancel", "cancel_no": "keep",
-	"ship_ok": "🚀 ship the demoed version", "ship_change": "✏️ wants changes to the demo"}
+	"ship_ok": "🚀 ship the demoed version", "ship_change": "✏️ wants changes to the demo", "plan_answer": "an answer to Claude's plan"}
 
 // handleCallback is a button tap. The transition runs in the inbox transaction, so the
 // tap is applied exactly once; every message it causes is an outbox effect.
@@ -91,7 +91,7 @@ func (r *Runner) handleCallback(ctx context.Context, q *store.Q, updateID int64,
 	}
 	res, err := r.Lifecycle.Tap(ctx, q, token, user.ID, role)
 	switch {
-	case errors.Is(err, lifecycle.ErrStaleButton), errors.Is(err, store.ErrNoConfirmation):
+	case errors.Is(err, lifecycle.ErrStaleButton), errors.Is(err, store.ErrNoConfirmation), errors.Is(err, lifecycle.ErrNotAllowed):
 		r.Log.Info("stale button tap", "kind", res.Kind, "request", res.Request.ID)
 		if err := clear(); err != nil {
 			return false, err
@@ -116,6 +116,9 @@ func (r *Runner) handleCallback(ctx context.Context, q *store.Q, updateID int64,
 	}
 	if err := clear(); err != nil {
 		return false, err
+	}
+	if res.Plan != nil {
+		return true, r.planAnswered(ctx, q, key("plan"), chatID, user, *res.Plan)
 	}
 	replyKind := res.Kind
 	if res.Kind == "spec_ok" {

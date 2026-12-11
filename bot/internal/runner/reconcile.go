@@ -71,6 +71,25 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 	if err != nil || !ok || r.GitHub == nil || req.IssueNumber == 0 {
 		return err
 	}
+	switch req.State {
+	case "awaiting_harshit":
+		return nil // Harshit's answers move it on (planAnswered)
+	case "planning":
+		if handled, err := r.checkPlan(ctx, req); err != nil || handled {
+			return err
+		}
+		if r.Store.Now().Sub(req.UpdatedAt) > NoPlanAfter {
+			return r.stallOnce(ctx, req, "no plan from Claude yet",
+				fmt.Sprintf("⏳ No plan yet from Claude for request #%d %q, %s after the issue. Check the Claude Code run: %s",
+					req.ID, req.Title, NoPlanAfter, req.IssueURL))
+		}
+		return nil
+	case "building":
+		// Claude may stop mid-build with a new plan (a question it hit while building).
+		if handled, err := r.checkPlan(ctx, req); err != nil || handled {
+			return err
+		}
+	}
 	if req.PRNumber == 0 {
 		return r.findPR(ctx, req)
 	}
@@ -152,8 +171,8 @@ func (r *Runner) findPR(ctx context.Context, req store.Request) error {
 // checkCI looks at ci.yml's newest run for the PR head: demo when green, Claude fixes
 // when red (twice), Harshit after that.
 func (r *Runner) checkCI(ctx context.Context, req store.Request) error {
-	if req.Stalled != "" {
-		return nil // waiting on Harshit
+	if req.Stalled != "" && req.Stalled != lifecycle.SchemaHoldReason {
+		return nil // waiting on Harshit (a schema hold is re-checked: /approve or a new head lifts it)
 	}
 	runs, err := r.GitHub.RunsForSHA(ctx, CIWorkflow, req.HeadSHA)
 	if err != nil {
@@ -188,6 +207,9 @@ func (r *Runner) demoReady(ctx context.Context, req store.Request, run github.Ru
 		return r.stallOnce(ctx, req, "CI passed but made no demo",
 			fmt.Sprintf("⚠️ CI passed on PR #%d (request #%d) but there's no demo artifact, so nothing was sent to the client. Is the change outside the app (bot/, docs/)? %s",
 				req.PRNumber, req.ID, run.URL))
+	}
+	if held, err := r.schemaHold(ctx, req); err != nil || held {
+		return err
 	}
 	return r.Store.Tx(ctx, func(q *store.Q) error {
 		got, btns, err := r.Lifecycle.DemoReady(ctx, q, req.ID, req.HeadSHA, run.ID)

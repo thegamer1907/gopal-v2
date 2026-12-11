@@ -302,9 +302,10 @@ media(id PK, sha256 UNIQUE, tg_file_id, mime, bytes, local_path, github_url NULL
 
 summaries(id PK, user_id FK, upto_message_id, text, created_at)
 
-requests(id PK, state, created_by FK, title,
+requests(id PK, state, created_by FK, title,        -- states incl. planning, awaiting_harshit (migration 15, table rebuilt)
          current_spec_version INT, issue_number NULL, pr_number NULL, head_sha NULL,
-         ci_fix_attempts INT DEFAULT 0, needs_human_review BOOL DEFAULT 0,
+         ci_fix_attempts INT DEFAULT 0,
+         plan_comment_id INT DEFAULT 0, schema_approved BOOL DEFAULT 0,   -- migration 15 (§7.5)
          admin_approved_sha NULL,     -- /approve binds to a specific head SHA
          ship_requested_sha NULL,     -- Dad's ship tap binds to the SHA he saw in the demo
          merge_sha NULL, tag NULL, release_url NULL,
@@ -314,10 +315,14 @@ spec_versions(id PK, request_id FK, version INT, spec JSON, readback_roman, read
               created_at, UNIQUE(request_id, version))
 
 confirmations(token PK,                -- random 16 bytes, base64url → fits callback_data
-              request_id FK, kind CHECK(kind IN('spec_ok','spec_more','spec_change','ship_ok','ship_change','cancel_ok','cancel_no')),
-                                       -- spec_more added by migration 13 (table rebuilt, rows copied)
+              request_id FK, kind CHECK(kind IN('spec_ok','spec_more','spec_change','ship_ok','ship_change','cancel_ok','cancel_no','plan_answer')),
+                                       -- spec_more added by migration 13, plan_answer by 15 (table rebuilt, rows copied)
               bound_to,                -- spec version or head SHA
               tg_message_id, expires_at, used_at NULL, used_by NULL)
+
+plan_items(id PK, request_id FK, plan_comment_id, n, kind CHECK(kind IN('schema','question')), text,
+           options JSON, recommended, tg_chat_id, tg_message_id,  -- the message asking it (a reply answers it)
+           answer, approved, answered_at NULL, UNIQUE(request_id, plan_comment_id, n))     -- migration 15
 
 demos(id PK, request_id FK, head_sha, workflow_run_id, artifact_id, client_summary_roman,
       sent_at, UNIQUE(request_id, head_sha))
@@ -334,8 +339,9 @@ settings(key PK, value)   -- paused, daily token budget, tts speaker, etc.
 ## 7. Request lifecycle
 
 ### 7.1 States
-`draft` (= brief's *chatting*) → `spec_pending_ok` → `queued`* → `building` → `demo_sent` →
-`shipping` → `releasing` → `released`; plus `cancelled`. `stalled` is a **flag + admin escalation**
+`draft` (= brief's *chatting*) → `spec_pending_ok` → `queued`* → `planning` → (`awaiting_harshit` →) `building` →
+`demo_sent` → `shipping` → `releasing` → `released`; plus `cancelled`. `planning` and `awaiting_harshit` were added
+on 2026-12-10 (§7.5); both hold the build slot. `stalled` is a **flag + admin escalation**
 on `building`/`shipping`/`releasing`, not a separate state (so recovery is just clearing the flag).
 (*`queued` only if D2 = backlog.)
 
@@ -356,8 +362,8 @@ in the build slot as `released`, a stand-in until M6 ships for real), `/cancel <
 | T1 | — / `draft` | agent `draft_spec` | sender is client/admin; ≤1 draft per user | `draft` | new `spec_versions` row |
 | T2 | `draft` | agent `propose_spec_for_confirmation` | spec has title, behavior, ≥1 acceptance criterion; not paused for intake | `spec_pending_ok` | read-back text (+voice) + buttons [✅ Haan, yahi banao] [✏️ Badlav] [❌ Rehne do]; tokens bound to spec version |
 | T3 | `spec_pending_ok` | tap `spec_change` / `spec_more` (➕) **or** agent `draft_spec` / `remove_change` (new version) | — | `draft` | invalidate open tokens |
-| T4 | `spec_pending_ok` | tap `spec_ok` | token valid, unused, unexpired (7 d), bound version == current, tapper is client or admin | `building` (or `queued` if another request is active) | outbox: create issue (idempotent by `req:<id>:issue`), attach images, add label `ready-for-claude`; tell Dad "Kaam shuru ho gaya" |
-| T5 | `queued` | active request reaches `released`/`cancelled` | FIFO head | `building` | same as T4 effects |
+| T4 | `spec_pending_ok` | tap `spec_ok` | token valid, unused, unexpired (7 d), bound version == current, tapper is client or admin | `planning` (was `building` until 2026-12-10; or `queued` if another request is active) | outbox: create issue (idempotent by `req:<id>:issue`), attach images, add label `ready-for-claude`; tell Dad "Kaam shuru ho gaya" |
+| T5 | `queued` | active request reaches `released`/`cancelled` | FIFO head | `planning` | same as T4 effects |
 | T6 | `building` | `pull_request.opened` | PR author is the Claude app/our app; head ref `claude/*`; body contains `Closes #<our issue>` | `building` (record `pr_number`, `head_sha`) | — |
 | T7 | `building` | `pull_request.synchronize` | our PR | `building` (update `head_sha`) | invalidate demo/ship tokens for older SHAs |
 | T8 | `building` | `workflow_run.completed` = failure for `head_sha` (ci.yml) | `ci_fix_attempts < 2`; failing job names known | `building` | comment `@claude CI failed on <job> — read the logs and fix it.`; attempts++ |
@@ -366,14 +372,21 @@ in the build slot as `released`, a stand-in until M6 ships for real), `/cancel <
 | T11 | `demo_sent` | agent `request_changes` | PR open | `building` | `@claude <instruction_en>` + Dad's quote; attempts reset to 0; invalidate ship token |
 | T12 | `demo_sent` | `pull_request.synchronize` (someone pushed) | — | `building` | invalidate ship token |
 | T13 | `demo_sent` | tap `ship_ok` | token valid & bound SHA == current `head_sha`; record `ship_requested_sha` | `shipping` **if** ship guards pass, else stays `demo_sent` + waiting flag | see T14 |
-| T14 | `shipping` (entry) | — | **ship guards:** PR open & mergeable; every required check (`checks`, `upgrade-check`, `e2e-demo`) `success` on `head_sha`; no `needs-human-review` label **or** `admin_approved_sha == head_sha`; PR changes nothing under `bot/` or `.github/` (monorepo guard); not paused | `shipping` | merge `PUT /pulls/{n}/merge` with `sha=head_sha` (fails if PR moved); on success compute next tag (latest `v*` semver + patch, or admin override) → create ref `refs/tags/vX.Y.Z` on merge SHA → `releasing` |
+| T14 | `shipping` (entry) | — | **ship guards:** PR open & mergeable; CI `success` on `head_sha`; PR changes nothing under `bot/` or `.github/` (monorepo guard) **and** no `internal/db/migrate.go` change without `schema_approved` (§7.5), unless `admin_approved_sha == head_sha`; not paused. (The `needs-human-review` label of the first draft was never built; these file checks replace it.) | `shipping` | merge `PUT /pulls/{n}/merge` with `sha=head_sha` (fails if PR moved); on success compute next tag (latest `v*` semver + patch, or admin override) → create ref `refs/tags/vX.Y.Z` on merge SHA → `releasing` |
 | T15 | `demo_sent` (waiting) | `/approve <n>` (admin) | binds `admin_approved_sha = head_sha` | re-evaluate T13/T14 | if Dad already tapped ship → proceed automatically |
 | T16 | `shipping` | merge fails (409 SHA moved / conflict) | — | `building` | `@claude please rebase on main and resolve conflicts`; notify admin |
 | T17 | `releasing` | `release.published` with our tag | — | `released` | Dad: release link + "App me *Check for updates* bhi kar sakte ho"; start next queued (T5); pull docs clone |
 | T18 | `releasing` | `workflow_run.completed` failure for build-windows on our tag | — | `releasing` + stalled | notify admin; Dad: "Thoda time lagega" |
 | T19 | any non-terminal | tap `cancel_ok` (after agent `cancel_request`) or `/cancel <n>` | — | `cancelled` | close PR + issue with comment "Cancelled by client"; delete branch; start next queued |
 | T20 | `spec_pending_ok` / `demo_sent` | timer: no tap for 3 d | — | same | one gentle reminder; after 14 d notify admin |
-| T21 | `building` | timer: no PR 2 h after label / no new commit 2 h after `@claude` | — | stalled | notify admin |
+| T21 | `building` | timer: no PR 2 h after the build started | — | stalled | notify admin |
+| T22 | `planning` | Claude's plan comment, nothing to decide | from the App's login; newer than `plan_comment_id` | `building` | comment `@claude build` on the issue; tell admin |
+| T23 | `planning` | Claude's plan comment with a schema change and/or questions | same | `awaiting_harshit` | Harshit: header + one message per item (buttons; a reply also answers); Dad: "Ek-do cheezein Harshit se confirm kar raha hoon…" |
+| T24 | `awaiting_harshit` | Harshit answers an item (tap, typed or voice reply) | admin only; item belongs to the current plan | `awaiting_harshit` | ack "Noted for Qn"; that item's buttons are used up |
+| T25 | `awaiting_harshit` | the last item answered | — | `building` | `schema_approved` = ✅ on the schema item; comment `@claude build` + every decision (on the PR if there is one); Dad: "Harshit ne confirm kar diya…" |
+| T26 | `building` | a new plan comment (Claude hit a question mid-build) | same as T22 | as T22/T23 | — |
+| T27 | `building` | CI green, PR changes `internal/db/migrate.go`, no `schema_approved`, no `/approve` on this head | — | `building` + stalled (`SchemaHoldReason`) | no demo; Harshit gets the migration diff + *For Harshit*; `/approve <n>` clears the hold, then T10 |
+| T28 | `planning` | timer: no plan 1 h after the issue | — | stalled | notify admin |
 
 Any event not in this table for the current state is **logged and ignored** (e.g. a late
 `workflow_run` for an old SHA). All transitions write an `events` row.
@@ -401,10 +414,46 @@ collects changes until the user says to build.
   current one (T4/T5 unchanged).
 - **Title:** the request and issue are titled "<first change> (+N more)".
 
+### 7.5 Plan first: Harshit decides before Claude builds (built 2026-12-10)
+**Why:** prod request #2 (issue #10 → PR #11, v0.15.x) needed a new column (`customers.reminder_days`, migration
+17) and had three interpretation calls (due at `>=` or `>` N days, which order counts, the top-10 cap). Claude made
+all of them itself, listed them in the PR's *For Harshit* section, which nobody sent Harshit, and the demo went to
+Dad, who shipped it. The "ask on the issue and stop" rule was prompt-only, and nothing in code looked at schema
+changes (the `needs-human-review` label of §7.2 was never built).
+
+**Flow:**
+1. ✅ → issue + `ready-for-claude` → `planning`. Claude's label run is the **PLAN phase** (claude.yml): no code; it
+   posts one comment with the marker `<!-- gopal-bot:plan -->` and a ```json block:
+   `{summary, schema_change: {needed, migration_sql, why}, questions: [{question, options (2–5), recommended (index|null)}]}`.
+   `lifecycle.ParsePlan` is strict (unknown keys, empty options, a bad index are refused).
+2. The reconciler reads the issue's comments (`runner.checkPlan`). Only comments by the App's login
+   (`GITHUB_APP_LOGIN`, default `gopal-v2-bot[bot]`) count; anyone can comment on the public repo. The newest
+   readable plan wins; the watermark (`requests.plan_comment_id`) moves past every App comment read, so a progress
+   comment quoting the marker is never read as a new plan. An unreadable plan gets one `@claude plan` asking for it
+   again, then a stall for Harshit.
+3. Nothing to decide → `@claude build` at once (T22). Otherwise (T23) Harshit gets a header (summary + link) and
+   one message per `plan_items` row:
+   - **Schema change:** the SQL and why, [✅ Approve]. A typed reply is an instruction ("do X instead"), not an
+     approval, so that PR's migration still comes back to Harshit at the demo (T27).
+   - **Each question:** options numbered in the text, buttons `1`, `2 ⭐` (⭐ = Claude's pick).
+   - **Typed or spoken answers:** a reply to the message (`reply_to_message`) is the answer, with no agent turn. A
+     voice reply is transcribed first.
+   - **Tokens:** `plan_answer` confirmations bound to `item:<id>:<option|approve>`, admin only. Answering one item
+     leaves the others' buttons working, and re-answering replaces the earlier answer until the last one is in.
+4. The last answer (T25) → `building`, and a `@claude build` comment listing every decision (the **BUILD phase**:
+   claude.yml's rules 1–10). Rule 7 now says: a new question mid-build → post a new plan comment and stop (T26).
+5. **Backstop (T27):** before any demo, a PR that changes `internal/db/migrate.go` without `schema_approved` or
+   `/approve` of that head is held. The client sees nothing; Harshit gets the diff (`PRPatch`) and the PR's
+   *For Harshit* notes. `shipGuards` refuses the same case as a second line of defence.
+6. **Harshit's demo copy** now includes the PR's *For Harshit* section, so interpretation notes reach Harshit even when
+   nothing is held.
+
 ### 7.3 Never (enforced in code, not prompt)
 - Never create an issue without a `spec_ok` tap bound to the current spec version.
 - Never merge without a `ship_ok` tap bound to the **exact** head SHA Dad saw, all required checks green on it,
-  and no unreviewed `needs-human-review`.
+  and, for a PR changing `internal/db/migrate.go`, Harshit's ✅ on the plan's schema change or `/approve` of that head.
+- Never show the client a demo of a PR that changes migrations without that approval (§7.5).
+- Never start a build before Claude's plan is posted and every item in it is answered by Harshit.
 - Never act on issues/PRs not linked to a `requests` row; never act on GitHub comments by anyone other
   than the Claude app, our app, or Harshit.
 - Never send raw CI logs, diffs, or file paths to the client role (output filter on client-bound messages too).
@@ -466,7 +515,12 @@ Linted with actionlint. It is not yet run on GitHub; that needs the App and secr
    blocks test runs on `@claude` PR comments. Set it to `false` for our own bot's PRs when wiring M6.
 3. **Stable markers in the PR body:** `<!-- for-client:start -->…<!-- for-client:end -->` and
    `<!-- for-harshit:start -->…<!-- for-harshit:end -->` (asked for in claude.yml's instructions).
-4. **Label** `needs-human-review` also applied when a PR touches `bot/` or `.github/`.
+4. ~~**Label** `needs-human-review`~~: never built. The bot checks the PR's files instead (`bot/`, `.github/`,
+   `internal/db/migrate.go`; §7.5).
+7. **Two phases (2026-12-10, §7.5):** the label run (or a comment starting `@claude plan`) is the PLAN phase: Edit,
+   MultiEdit and the action's commit tools are disallowed, and Claude posts its plan with `gh issue comment
+   --body-file plan-comment.md`. Every other run is the BUILD phase. "Open or complete the PR" now runs after a
+   `@claude build` comment on the issue (not after the label run, which opens no PR).
 5. Issue template expectation: Claude reads images from the issue body (see 8.3).
 6. Optionally `paths-ignore: bot/**` for `e2e-demo` so bot-only PRs don't burn minutes.
 

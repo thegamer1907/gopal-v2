@@ -4,6 +4,65 @@ Newest entry on top. Each entry covers what was done, any decisions, what was ve
 
 ---
 
+## 2026-12-10 — Plan first: schema changes and open questions go to Harshit before the build
+- **What went wrong (prod request #2, issue #10 → PR #11 → v0.15.5):** the request needed migration 17
+  (`customers.reminder_days`) and had three interpretation calls (due at `>=` vs `>` N days, which order counts,
+  the top-10 cap). Claude decided all of them itself and listed them under *For Harshit* in the PR. Harshit never
+  saw that section (his demo copy only had the screen list), the demo went to Dad, and Dad shipped it.
+- **Why the gap existed:** claude.yml rule 7 ("ask on the issue and stop") was prompt-only, and even a question
+  posted there only surfaced as T21's "no PR after 2 h" link. Nothing in code looked at schema changes: the
+  `needs-human-review` label in DESIGN T14 and CLAUDE.md was never built, and `shipGuards` only checked `bot/` and
+  `.github/`.
+- **Fix: plan first (DESIGN §7.5, Harshit's choices: plan every request, buttons + reply, hold the demo):**
+  - **New states:** ✅ → `planning`. Claude's label run is now a PLAN phase that posts one comment: the
+    `<!-- gopal-bot:plan -->` marker plus JSON (summary, schema change, questions with options).
+  - **Plan handling:** the reconciler reads it (App login only, newest readable plan wins).
+    - Nothing to decide → `@claude build` at once.
+    - Otherwise `awaiting_harshit`: Harshit gets one Telegram message per item, the schema change with
+      [✅ Approve] and each question with numbered buttons. A typed or voice reply to the message is the answer.
+    - Last answer → `building`, and a `@claude build` comment with every decision.
+  - **Backstop:** a PR changing `internal/db/migrate.go` without the ✅ (or `/approve` of that head) is held before
+    the demo, and Harshit gets the diff plus *For Harshit*. `shipGuards` refuses it too.
+  - **Demo copy:** Harshit's copy of every demo now carries *For Harshit*.
+- **Code:**
+  - `lifecycle/plan.go`: `ParsePlan`, `PlanReceived`, `AnswerPlan`, `plan_answer` taps.
+  - `runner/planjobs.go`: `checkPlan`, `askPlan`, `planAnswered`, `BuildComment`, `schemaHold`, plus the reply
+    capture in inbox and voicejob.
+  - Store migration 15 rebuilds `requests` (new states) with foreign keys off. The migration runner can now do
+    that (`noFK`, `foreign_key_check` before commit, the pragma restored). It also rebuilds `confirmations`
+    (`plan_answer`) and adds `plan_items`.
+  - GitHub client: `PRPatch`. Telegram: `reply_to_message`. Config: `GITHUB_APP_LOGIN` (default
+    `gopal-v2-bot[bot]`). Agent prompt: the two new statuses in the client glossary.
+- **claude.yml:** PLAN/BUILD phases chosen by trigger (`issues` label or `@claude plan` → PLAN, with Edit/commit
+  tools disallowed); `gh issue comment` allowed; rules 5 and 7 now follow Harshit's decisions; "Open or complete
+  the PR" runs after `@claude build` on the issue instead of after the label run.
+- **Tests (`go test -race ./...` passes):**
+  - `lifecycle/plan_test.go`: parse cases, waiting/answers/client refused/stale buttons, a reply isn't an
+    approval, mid-build plan, cancel, `/approve` lifts the hold.
+  - `store`: `TestMigration15KeepsRequests` (rows, children, the id sequence and foreign keys survive the
+    rebuild), `TestPlanItems`.
+  - `runner/plan_test.go`: the full Telegram/GitHub flow, a stranger's plan ignored, an empty plan builds, a bad
+    plan asks once then stalls, no plan after 1 h, a voice reply, a readable plan wins over a quoted marker, the
+    build comment goes to the PR, and **request #2 replayed**. That last test fails with the hold disabled (the
+    request reaches `demo_sent`, as on prod) and passes with it.
+  - **Changed on purpose:** T4/T5 now go to `planning`, so tests that expected `building` after ✅ were updated,
+    and the `building` helpers now go through an empty plan.
+- **Not verified for real:**
+  - The PLAN phase needs this claude.yml on `main`, and the new bot deployed.
+  - actionlint wasn't run (the download was blocked); the YAML was parsed with Ruby, and the quoting is balanced.
+  - No phone test of the buttons and the reply capture.
+- **Also fixed:** v0.15.5 changed `migrate.go` but had no upgrade snapshot, since the bot tags releases and the
+  snapshot step was manual. The snapshot is backfilled, and `build-windows.yml`'s new `upgrade-snapshot` job adds
+  one on every tag that changes migrations (root `docs/DECISIONS.md`, 2026-12-10).
+- **Next steps:**
+  1. Harshit: push to `main` (claude.yml and the bot together), `make prod-up` once CI's image is built, with no
+     request mid-build.
+  2. One real test request that needs a column, watching plan → Telegram → answers → build → PR → demo.
+  3. Run actionlint on claude.yml and build-windows.yml.
+  4. Check the `upgrade-snapshot` job on the next release that changes migrations.
+
+---
+
 ## 2026-12-09 — Prod's request #1 took over dev's old issue #1 (fixed)
 - **What Dad saw:** his first real request ("Add Delivery # range filter to Sales Report") was told "issue
   created, PR created", but nothing new appeared on GitHub, and the numbers were wrong.

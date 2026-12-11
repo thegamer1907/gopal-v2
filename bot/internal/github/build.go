@@ -70,6 +70,29 @@ func (c *Client) PRFiles(ctx context.Context, number int64) ([]string, error) {
 	return out, nil
 }
 
+// PRPatch is the diff of one file in a PR (ok=false if the PR doesn't change it; the
+// patch is "" when GitHub leaves it out, e.g. for a very large diff).
+func (c *Client) PRPatch(ctx context.Context, number int64, path string) (string, bool, error) {
+	for page := 1; page <= 3; page++ {
+		var files []struct {
+			Filename string `json:"filename"`
+			Patch    string `json:"patch"`
+		}
+		if err := c.api(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d/files?per_page=100&page=%d", c.Repo, number, page), nil, &files); err != nil {
+			return "", false, err
+		}
+		for _, f := range files {
+			if f.Filename == path {
+				return f.Patch, true, nil
+			}
+		}
+		if len(files) < 100 {
+			break
+		}
+	}
+	return "", false, nil
+}
+
 type Run struct {
 	ID         int64     `json:"id"`
 	Event      string    `json:"event"`

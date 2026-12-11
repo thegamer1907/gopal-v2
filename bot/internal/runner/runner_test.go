@@ -1143,6 +1143,7 @@ func (e *env) requestRunner(gh GitHubAPI) *Runner {
 	if gh != nil {
 		r.GitHub = gh
 	}
+	r.AppLogin = appLogin
 	return r
 }
 
@@ -1189,7 +1190,7 @@ func TestRequestReadbackTapCreatesIssue(t *testing.T) {
 	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, clientID, clientID, 5001, e.buttonData("✅"))}}
 	e.cycle(r)
 	req, _ := e.s.Q().RequestByID(context.Background(), 1)
-	if req.State != "building" || req.IssueNumber != 100 || req.IssueURL == "" {
+	if req.State != "planning" || req.IssueNumber != 100 || req.IssueURL == "" {
 		t.Fatalf("request %+v", req)
 	}
 	if gh.creates != 1 || !strings.Contains(gh.issues[0].Body, "<!-- gopal-bot:db="+e.instance()+" request=1 spec=1 -->") ||
@@ -1200,7 +1201,7 @@ func TestRequestReadbackTapCreatesIssue(t *testing.T) {
 	if len(e.tg.answered) != 1 || len(e.tg.cleared) != 1 || e.tg.cleared[0].MessageID != 5001 {
 		t.Fatalf("answered %v cleared %v", e.tg.answered, e.tg.cleared)
 	}
-	if got := e.sentTo(clientID); got[len(got)-1] != tapReplies["client"]["building"] {
+	if got := e.sentTo(clientID); got[len(got)-1] != tapReplies["client"]["planning"] {
 		t.Fatalf("client got %q", got)
 	}
 	admin := e.sentTo(adminID)
@@ -1218,7 +1219,7 @@ func TestRequestReadbackTapCreatesIssue(t *testing.T) {
 	e.tg.batches = [][]json.RawMessage{{update(4, clientID, "private", "kya hua?")}}
 	e.cycle(r)
 	turn := lastTurn(t, e.ag)
-	if !strings.Contains(turn.RequestsContext, `#1 "Bold total row on Sales Report" (the client's): being built`) {
+	if !strings.Contains(turn.RequestsContext, `#1 "Bold total row on Sales Report" (the client's): Claude is planning it (before building)`) {
 		t.Fatalf("context: %q", turn.RequestsContext)
 	}
 	found := false
@@ -1275,7 +1276,7 @@ func TestQueueThenDoneStartsNext(t *testing.T) {
 	e.tg.batches = [][]json.RawMessage{{update(5, adminID, "private", "/done 1")}}
 	e.cycle(r)
 	req2, _ := e.s.Q().RequestByID(context.Background(), 2)
-	if req2.State != "building" || req2.IssueNumber != 101 || gh.creates != 2 {
+	if req2.State != "planning" || req2.IssueNumber != 101 || gh.creates != 2 {
 		t.Fatalf("after /done: %+v creates %d", req2, gh.creates)
 	}
 	admin := e.sentTo(adminID)
@@ -1285,7 +1286,7 @@ func TestQueueThenDoneStartsNext(t *testing.T) {
 	// /requests lists what's open.
 	e.tg.batches = [][]json.RawMessage{{update(6, adminID, "private", "/requests")}}
 	e.cycle(r)
-	if got := e.sentTo(adminID); !strings.HasPrefix(got[len(got)-1], "#2 building: Admin tweak on Sales Report (spec v1)\n   https://github.com/o/r/issues/101") {
+	if got := e.sentTo(adminID); !strings.HasPrefix(got[len(got)-1], "#2 planning: Admin tweak on Sales Report (spec v1)\n   https://github.com/o/r/issues/101") {
 		t.Fatalf("/requests: %q", got[len(got)-1])
 	}
 	if len(e.ag.turns) != 2 {

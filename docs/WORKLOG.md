@@ -6,6 +6,18 @@ reads the top entry first.
 
 ---
 
+## 2026-12-10 — gopal-bot: plan first (schema changes and questions go to Harshit before the build)
+Request #2 (issue #10) shipped migration 17 and three interpretation calls without Harshit's say. Now Claude posts
+a plan before it builds, and a schema change or questions go to Harshit on Telegram. A PR changing `migrate.go`
+without approval is held before the demo. Details and next steps: `bot/docs/WORKLOG.md` (2026-12-10) and
+`bot/docs/DESIGN.md` §7.5.
+**Also fixed:** v0.15.5 changed `migrate.go` but had no upgrade snapshot (the manual pre-tag step was skipped, since
+the bot tags releases). Backfilled `internal/db/testdata/upgrade/v0.15.5.sql`, and `build-windows.yml` has a new
+`upgrade-snapshot` job that adds it on every tag that changes migrations (DECISIONS 2026-12-10). The job was
+dry-run locally on v0.15.4 (skips) and v0.15.5 (generates), but not on GitHub yet.
+
+---
+
 ## 2026-12-10 — Sales Report without Totals + per-customer Reminder days (issue #10)
 **Did:** (1) Sales Report Excel and View no longer have the Totals row (`order_report.go`, `orderReportColumns`,
 `hasTotalsRow` in `lib/reportColumns.ts`, used by `ReportTable`). (2) Optional **Reminder days** on customers: migration

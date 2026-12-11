@@ -371,3 +371,139 @@ func TestMigration14InstanceID(t *testing.T) {
 		t.Fatalf("two databases share instance id %q", id)
 	}
 }
+
+// Migration 15 rebuilds requests (new states) with foreign keys off. Every row and its
+// children survive, ids and the id sequence are kept, and foreign keys are on and
+// enforced afterwards.
+func TestMigration15KeepsRequests(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bot.db")
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := migrations
+	migrations = migrationsUpTo(all, 14)
+	err = migrate(ctx, db)
+	migrations = all
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO users (tg_user_id, role, name, created_at) VALUES (1, 'client', 'P', 0)`,
+		`INSERT INTO requests (created_by, state, title, spec_version, issue_number, issue_url, created_at, updated_at,
+			pr_number, pr_url, head_sha, stalled, admin_approved_sha, tag) VALUES
+			(1, 'released', 'Old', 2, 8, 'u8', 10, 20, 9, 'p9', 'abc', '', 'abc', 'v0.15.4'),
+			(1, 'building', 'Now', 1, 10, 'u10', 30, 40, 11, 'p11', 'def', 'waiting', '', ''),
+			(1, 'draft', 'Gone', 1, NULL, '', 50, 50, 0, '', '', '', '', '')`,
+		`DELETE FROM requests WHERE id = 3`, // the sequence is now ahead of MAX(id)
+		`INSERT INTO spec_versions (request_id, version, spec, created_at) VALUES (1, 2, '{}', 0), (2, 1, '{}', 0)`,
+		`INSERT INTO confirmations (token, request_id, kind, bound_to, expires_at) VALUES ('tok', 2, 'ship_ok', 'def', 1000)`,
+		`INSERT INTO demos (request_id, head_sha, run_id, sent_at) VALUES (1, 'abc', 5, 0)`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE requests SET state = 'planning' WHERE id = 2`); err == nil {
+		t.Fatal("migration 14 schema should reject planning")
+	}
+	db.Close()
+
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	q := s.Q()
+	old, err := q.RequestByID(ctx, 1)
+	if err != nil || old.State != "released" || old.Title != "Old" || old.SpecVersion != 2 || old.IssueNumber != 8 || old.PRNumber != 9 ||
+		old.HeadSHA != "abc" || old.AdminApprovedSHA != "abc" || old.Tag != "v0.15.4" || old.PlanCommentID != 0 || old.SchemaApproved {
+		t.Fatalf("request 1: %+v %v", old, err)
+	}
+	now, err := q.RequestByID(ctx, 2)
+	if err != nil || now.State != "building" || now.Stalled != "waiting" || now.UpdatedAt.UnixMilli() != 40 {
+		t.Fatalf("request 2: %+v %v", now, err)
+	}
+	if c, err := q.ConfirmationByToken(ctx, "tok"); err != nil || c.RequestID != 2 {
+		t.Fatalf("confirmation: %+v %v", c, err)
+	}
+	if done, _ := q.HasDemo(ctx, 1, "abc"); !done {
+		t.Fatal("demo row lost")
+	}
+	// The new states and columns work.
+	if err := q.SetRequestState(ctx, 2, "awaiting_harshit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.SetRequestBuild(ctx, 2, map[string]any{"plan_comment_id": 77, "schema_approved": true}); err != nil {
+		t.Fatal(err)
+	}
+	if x, _ := q.RequestByID(ctx, 2); x.PlanCommentID != 77 || !x.SchemaApproved {
+		t.Fatalf("new columns: %+v", x)
+	}
+	if active, ok, _ := q.ActiveRequest(ctx); !ok || active.ID != 2 {
+		t.Fatalf("awaiting_harshit holds the build slot: %+v %v", active, ok)
+	}
+	if err := q.AddConfirmation(ctx, Confirmation{Token: "p", RequestID: 2, Kind: "plan_answer", BoundTo: "item:1:0", ExpiresAt: time.UnixMilli(1)}); err != nil {
+		t.Fatalf("plan_answer kind: %v", err)
+	}
+	// A deleted id isn't reused.
+	id, err := q.InsertRequest(ctx, 1, "New")
+	if err != nil || id != 4 {
+		t.Fatalf("new id %d %v, want 4", id, err)
+	}
+	// Foreign keys are back on, and still point at requests.
+	var fk int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+		t.Fatalf("foreign_keys = %d %v", fk, err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO spec_versions (request_id, version, spec, created_at) VALUES (99, 1, '{}', 0)`); err == nil {
+		t.Fatal("spec_versions accepted a missing request")
+	}
+	if _, err := q.AddPlanItem(ctx, PlanItem{RequestID: 99, PlanCommentID: 1, N: 1, Kind: "question", Text: "q"}); err == nil {
+		t.Fatal("plan_items accepted a missing request")
+	}
+}
+
+func TestPlanItems(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	q := s.Q()
+	u, _ := q.UpsertUser(ctx, 1, "admin", "H")
+	rid, _ := q.InsertRequest(ctx, u.ID, "T")
+	id, err := q.AddPlanItem(ctx, PlanItem{RequestID: rid, PlanCommentID: 5, N: 1, Kind: "question", Text: "q", Options: []string{"a", "b"}, Recommended: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.PlanItemByMessage(ctx, 7, 70); !errors.Is(err, ErrNoPlanItem) {
+		t.Fatalf("unsent item found: %v", err)
+	}
+	if err := q.SetPlanItemMessage(ctx, id, 7, 70); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AnswerPlanItem(ctx, id, "b", false); err != nil {
+		t.Fatal(err)
+	}
+	p, err := q.PlanItemByMessage(ctx, 7, 70)
+	if err != nil || p.ID != id || p.Answer != "b" || !p.Answered() || len(p.Options) != 2 || p.Recommended != 1 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if items, _ := q.PlanItemsOf(ctx, rid, 5); len(items) != 1 {
+		t.Fatalf("items %+v", items)
+	}
+	// Tokens of one item are used up without touching another's.
+	q.AddConfirmation(ctx, Confirmation{Token: "a", RequestID: rid, Kind: "plan_answer", BoundTo: "item:1:0", ExpiresAt: time.UnixMilli(1)})
+	q.AddConfirmation(ctx, Confirmation{Token: "b", RequestID: rid, Kind: "plan_answer", BoundTo: "item:12:0", ExpiresAt: time.UnixMilli(1)})
+	if err := q.UseConfirmationsBound(ctx, rid, 0, "plan_answer", "item:1:"); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := q.ConfirmationByToken(ctx, "a")
+	b, _ := q.ConfirmationByToken(ctx, "b")
+	if !a.Used || b.Used {
+		t.Fatalf("a used %v, b used %v", a.Used, b.Used)
+	}
+}

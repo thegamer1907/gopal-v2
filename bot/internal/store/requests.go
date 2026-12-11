@@ -36,16 +36,23 @@ type Request struct {
 	Tag              string
 	ReleaseURL       string
 	SeenCommentID    int64 // newest issue/PR comment already looked at
+
+	// Plan first: the newest plan comment of Claude's that was handled, and whether
+	// Harshit ✅-approved its schema change (needed for a PR that changes migrations).
+	PlanCommentID  int64
+	SchemaApproved bool
 }
 
 const reqCols = `id, state, created_by, title, spec_version, COALESCE(issue_number,0), issue_url, COALESCE(queued_at,0), created_at, updated_at,
-	pr_number, pr_url, head_sha, ci_fix_attempts, stalled, admin_approved_sha, ship_sha, merge_sha, tag, release_url, seen_comment_id`
+	pr_number, pr_url, head_sha, ci_fix_attempts, stalled, admin_approved_sha, ship_sha, merge_sha, tag, release_url, seen_comment_id,
+	plan_comment_id, schema_approved`
 
 func scanRequest(r interface{ Scan(...any) error }) (Request, error) {
 	var x Request
 	var queued, created, updated int64
 	err := r.Scan(&x.ID, &x.State, &x.CreatedBy, &x.Title, &x.SpecVersion, &x.IssueNumber, &x.IssueURL, &queued, &created, &updated,
-		&x.PRNumber, &x.PRURL, &x.HeadSHA, &x.CIFixAttempts, &x.Stalled, &x.AdminApprovedSHA, &x.ShipSHA, &x.MergeSHA, &x.Tag, &x.ReleaseURL, &x.SeenCommentID)
+		&x.PRNumber, &x.PRURL, &x.HeadSHA, &x.CIFixAttempts, &x.Stalled, &x.AdminApprovedSHA, &x.ShipSHA, &x.MergeSHA, &x.Tag, &x.ReleaseURL, &x.SeenCommentID,
+		&x.PlanCommentID, &x.SchemaApproved)
 	if queued != 0 {
 		x.QueuedAt = time.UnixMilli(queued)
 	}
@@ -84,12 +91,13 @@ func (q *Q) OpenRequestOf(ctx context.Context, userID int64) (Request, bool, err
 	return rs[0], true, nil
 }
 
-// ActiveStates are the states in which a request occupies the single build slot (D2).
-var ActiveStates = []string{"building", "demo_sent", "shipping", "releasing"}
+// ActiveStates are the states in which a request occupies the single build slot (D2):
+// planning (Claude writes its plan), awaiting_harshit (Harshit answers it), then the build.
+var ActiveStates = []string{"planning", "awaiting_harshit", "building", "demo_sent", "shipping", "releasing"}
 
 // ActiveRequest is the request in the build slot, or ok=false.
 func (q *Q) ActiveRequest(ctx context.Context) (Request, bool, error) {
-	rs, err := q.requests(ctx, `state IN ('building','demo_sent','shipping','releasing') ORDER BY id LIMIT 1`)
+	rs, err := q.requests(ctx, `state IN ('`+strings.Join(ActiveStates, "','")+`') ORDER BY id LIMIT 1`)
 	if err != nil || len(rs) == 0 {
 		return Request{}, false, err
 	}
@@ -269,7 +277,8 @@ func nullIfEmpty(s string) any {
 
 // buildCols are the M6 columns SetRequestBuild may write.
 var buildCols = map[string]bool{"pr_number": true, "pr_url": true, "head_sha": true, "ci_fix_attempts": true, "stalled": true,
-	"admin_approved_sha": true, "ship_sha": true, "merge_sha": true, "tag": true, "release_url": true, "seen_comment_id": true}
+	"admin_approved_sha": true, "ship_sha": true, "merge_sha": true, "tag": true, "release_url": true, "seen_comment_id": true,
+	"plan_comment_id": true, "schema_approved": true}
 
 // SetRequestBuild writes M6 build fields, e.g. {"head_sha": sha, "ci_fix_attempts": 0}.
 func (q *Q) SetRequestBuild(ctx context.Context, id int64, fields map[string]any) error {

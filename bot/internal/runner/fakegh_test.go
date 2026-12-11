@@ -3,6 +3,8 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/thegamer1907/gopal-v2/bot/internal/github"
@@ -14,11 +16,14 @@ import (
 type fakeBuild struct {
 	prs       []github.PR
 	files     map[int64][]string
-	runs      map[string][]github.Run // by head sha
-	jobs      map[int64][]github.Job  // by run id
-	artifacts map[int64][]byte        // demo zip by run id
-	comments  []fakeComment
-	merges    []string // "#pr@sha"
+	runs      map[string][]github.Run    // by head sha
+	jobs      map[int64][]github.Job     // by run id
+	artifacts map[int64][]byte           // demo zip by run id
+	comments  []fakeComment              // the bot's comments (CreateComment)
+	thread    map[int64][]github.Comment // every comment by issue/PR number, as Comments lists them
+	nextID    int64
+	patches   map[int64]map[string]string // PR → file → diff
+	merges    []string                    // "#pr@sha"
 	mergeErr  error
 	tags      []string
 	tagged    map[string]string // tag → sha
@@ -33,7 +38,8 @@ type fakeComment struct {
 func (f *fakeIssues) b() *fakeBuild {
 	if f.build == nil {
 		f.build = &fakeBuild{files: map[int64][]string{}, runs: map[string][]github.Run{}, jobs: map[int64][]github.Job{},
-			artifacts: map[int64][]byte{}, tagged: map[string]string{}, releases: map[string]github.Release{}}
+			artifacts: map[int64][]byte{}, tagged: map[string]string{}, releases: map[string]github.Release{},
+			thread: map[int64][]github.Comment{}, nextID: 9000, patches: map[int64]map[string]string{}}
 	}
 	return f.build
 }
@@ -96,8 +102,41 @@ func (f *fakeIssues) DownloadArtifact(_ context.Context, id int64) ([]byte, erro
 func (f *fakeIssues) CreateComment(_ context.Context, n int64, body string) (github.Comment, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.b().comments = append(f.b().comments, fakeComment{n, body})
-	return github.Comment{ID: int64(len(f.b().comments))}, nil
+	b := f.b()
+	b.comments = append(b.comments, fakeComment{n, body})
+	return b.post(n, appLogin, "Bot", body), nil
+}
+
+// appLogin is the App's bot login in tests (Runner.AppLogin): Claude and the bot comment as it.
+const appLogin = "gopal-test-bot[bot]"
+
+func (b *fakeBuild) post(n int64, login, typ, body string) github.Comment {
+	b.nextID++
+	c := github.Comment{ID: b.nextID, Body: body, User: github.User{Login: login, Type: typ}, URL: fmt.Sprintf("https://github.com/o/r/issues/%d#c%d", n, b.nextID)}
+	b.thread[n] = append(b.thread[n], c)
+	return c
+}
+
+// claude posts a comment on the issue/PR as Claude in claude.yml would (the App's login).
+func (f *fakeIssues) claude(n int64, body string) github.Comment {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.b().post(n, appLogin, "Bot", body)
+}
+
+func (f *fakeIssues) Comments(_ context.Context, n int64) ([]github.Comment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]github.Comment(nil), f.b().thread[n]...), nil
+}
+
+func (f *fakeIssues) PRPatch(_ context.Context, n int64, path string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Contains(f.b().files[n], path) {
+		return "", false, nil
+	}
+	return f.b().patches[n][path], true, nil
 }
 
 func (f *fakeIssues) Merge(_ context.Context, n int64, sha, title string) (string, error) {

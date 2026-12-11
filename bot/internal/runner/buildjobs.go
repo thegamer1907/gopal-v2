@@ -108,6 +108,7 @@ func (r *Runner) sendDemo(ctx context.Context, it store.OutboxItem) outcome {
 		return o
 	}
 	summary := demo.ForClient(pr.Body)
+	notes := clip(demo.ForHarshit(pr.Body), 2500) // Harshit's copy only
 
 	// Save the pictures: the album jobs read them from disk (payloads stay small).
 	dir := filepath.Join("demos", fmt.Sprintf("%d-%.7s", req.ID, job.SHA))
@@ -180,6 +181,9 @@ func (r *Runner) sendDemo(ctx context.Context, it store.OutboxItem) outcome {
 			who := 0
 			if !client {
 				intro = fmt.Sprintf("✨ Ready: %s (PR #%d)\n\n%s", req.Title, req.PRNumber, summary.Roman)
+				if notes != "" {
+					intro += "\n\nFor Harshit:\n" + notes
+				}
 				question = "Ship it?"
 				rows = [][]telegram.Button{{{Text: "🚀 Ship", Data: tapPrefix + job.Buttons["ship_ok"]}},
 					{{Text: "✏️ Changes", Data: tapPrefix + job.Buttons["ship_change"]}}}
@@ -211,6 +215,9 @@ func (r *Runner) sendDemo(ctx context.Context, it store.OutboxItem) outcome {
 				}
 				if len(d.Notes) > 0 {
 					note += "\nNotes: " + strings.Join(d.Notes, "; ")
+				}
+				if notes != "" {
+					note += "\n\nFor Harshit:\n" + notes
 				}
 				if err := enqueue("tg.send_message", SendText{ChatID: admin.TgUserID, UserID: admin.ID, Text: note}); err != nil {
 					return err
@@ -302,6 +309,9 @@ func (r *Runner) shipGuards(ctx context.Context, req store.Request, pr github.PR
 		if (strings.HasPrefix(f, "bot/") || strings.HasPrefix(f, ".github/")) && req.AdminApprovedSHA != sha {
 			return fmt.Sprintf("it changes %s (bot or CI files): needs /approve %d from Harshit", f, req.ID), false, nil
 		}
+	}
+	if f := schemaFile(files); f != "" && !req.SchemaApproved && req.AdminApprovedSHA != sha {
+		return fmt.Sprintf("it changes the database (%s) without Harshit's approval: needs /approve %d", f, req.ID), false, nil
 	}
 	return "", false, nil
 }

@@ -36,7 +36,7 @@ func demoZip(t *testing.T) []byte {
 	var b bytes.Buffer
 	zw := zip.NewWriter(&b)
 	for name, body := range map[string]string{
-		"manifest.json": `{"source":"claude","notes":[],"shots":[{"route":"/purchase-bills","title":"View/Edit Bills","source":"claude","before":"before/01-purchase-bills.png","after":"after/01-purchase-bills.png"}]}`,
+		"manifest.json":                `{"source":"claude","notes":[],"shots":[{"route":"/purchase-bills","title":"View/Edit Bills","source":"claude","before":"before/01-purchase-bills.png","after":"after/01-purchase-bills.png"}]}`,
 		"before/01-purchase-bills.png": "PNG-before", "after/01-purchase-bills.png": "PNG-after",
 	} {
 		w, _ := zw.Create(name)
@@ -46,14 +46,34 @@ func demoZip(t *testing.T) []byte {
 	return b.Bytes()
 }
 
-// building gets a client request to "building" with issue #100.
-func (e *env) building(gh *fakeIssues) *Runner {
+// planning gets a client request to "planning" with issue #100 (Claude to post its plan).
+func (e *env) planning(gh *fakeIssues) *Runner {
 	e.t.Helper()
 	r := e.requestRunner(gh)
 	r.MediaDir = e.t.TempDir()
 	e.proposeAsClient(r, 1, "total bold karo")
 	e.tg.batches = [][]json.RawMessage{{callbackUpdate(2, clientID, clientID, 5001, e.buttonData("✅"))}}
 	e.cycle(r)
+	if x := e.req(1); x.State != "planning" || x.IssueNumber != 100 {
+		e.t.Fatalf("planning: %+v", x)
+	}
+	return r
+}
+
+const emptyPlan = "<!-- gopal-bot:plan -->\n```json\n{\"summary\":\"Bold the total row in the Sales Report.\",\"schema_change\":{\"needed\":false,\"migration_sql\":\"\",\"why\":\"\"},\"questions\":[]}\n```"
+
+// building gets a client request to "building" with issue #100: ✅, then a plan with
+// nothing to decide. The "@claude build" comment that follows is cleared, so tests see
+// only their own comments.
+func (e *env) building(gh *fakeIssues) *Runner {
+	e.t.Helper()
+	r := e.planning(gh)
+	gh.claude(100, emptyPlan)
+	e.reconcile(r)
+	if x := e.req(1); x.State != "building" {
+		e.t.Fatalf("building: %+v", x)
+	}
+	gh.b().comments = nil
 	return r
 }
 
@@ -182,7 +202,7 @@ func TestBuildDemoShipRelease(t *testing.T) {
 	if !strings.Contains(strings.Join(e.sentTo(clientID), "\n"), `Updates me "Check for Updates" dabaiye`) {
 		t.Fatalf("client %q", e.sentTo(clientID))
 	}
-	if x := e.req(2); x.State != "building" || x.IssueNumber == 0 {
+	if x := e.req(2); x.State != "planning" || x.IssueNumber == 0 {
 		t.Fatalf("next request %+v", x)
 	}
 }

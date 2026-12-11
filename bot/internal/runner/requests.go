@@ -243,6 +243,8 @@ type SendButtonsJob struct {
 	Text   string              `json:"text"`
 	Rows   [][]telegram.Button `json:"rows"`
 	Tokens []string            `json:"tokens"`
+	// PlanItemID: the message asks this plan item (a reply to it answers it).
+	PlanItemID int64 `json:"plan_item_id,omitempty"`
 }
 
 const tapPrefix = "t:" // callback_data = "t:" + token
@@ -298,6 +300,11 @@ func (r *Runner) sendButtons(ctx context.Context, it store.OutboxItem) outcome {
 				Kind: "buttons", Text: p.Text}); err != nil {
 				return err
 			}
+			if p.PlanItemID != 0 {
+				if err := q.SetPlanItemMessage(ctx, p.PlanItemID, p.ChatID, msgID); err != nil {
+					return err
+				}
+			}
 			return q.SetConfirmationMessage(ctx, p.Tokens, p.ChatID, msgID)
 		},
 	}
@@ -307,7 +314,8 @@ func (r *Runner) sendButtons(ctx context.Context, it store.OutboxItem) outcome {
 
 var stateWords = map[string]string{
 	"draft": "draft (being discussed)", "spec_pending_ok": "waiting for the ✅ tap on the read-back",
-	"queued": "queued (starts after the current one)", "building": "being built", "demo_sent": "demo sent (waiting for 🚀 or changes)",
+	"queued": "queued (starts after the current one)", "planning": "Claude is planning it (before building)",
+	"awaiting_harshit": "waiting for Harshit to answer Claude's questions before building", "building": "being built", "demo_sent": "demo sent (waiting for 🚀 or changes)",
 	"shipping": "shipping (being merged)", "releasing": "releasing (new version being built)",
 }
 

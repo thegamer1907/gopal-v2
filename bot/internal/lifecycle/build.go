@@ -156,7 +156,8 @@ func (e Engine) RequestChanges(ctx context.Context, q *store.Q, id int64, actor 
 }
 
 // Approve is T15: Harshit approves the PR's current head (needed for PRs touching
-// bot/ or .github/, which are never shipped on the client's tap alone).
+// bot/ or .github/, which are never shipped on the client's tap alone, and for a PR
+// changing migrations without an approved plan, whose demo is held until then).
 func (e Engine) Approve(ctx context.Context, q *store.Q, id int64) (store.Request, error) {
 	req, err := e.active(ctx, q, id)
 	if err != nil {
@@ -165,7 +166,11 @@ func (e Engine) Approve(ctx context.Context, q *store.Q, id int64) (store.Reques
 	if req.HeadSHA == "" {
 		return req, reject("request #%d has no pull request yet", id)
 	}
-	if err := q.SetRequestBuild(ctx, id, map[string]any{"admin_approved_sha": req.HeadSHA}); err != nil {
+	fields := map[string]any{"admin_approved_sha": req.HeadSHA}
+	if req.Stalled == SchemaHoldReason {
+		fields["stalled"] = ""
+	}
+	if err := q.SetRequestBuild(ctx, id, fields); err != nil {
 		return req, err
 	}
 	if err := q.AddRequestEvent(ctx, id, "admin", "approve", req.State, req.State, fmt.Sprintf(`{"head":%q}`, req.HeadSHA)); err != nil {

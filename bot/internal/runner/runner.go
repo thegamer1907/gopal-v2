@@ -23,9 +23,9 @@ import (
 	"github.com/thegamer1907/gopal-v2/bot/internal/github"
 	"github.com/thegamer1907/gopal-v2/bot/internal/lifecycle"
 	"github.com/thegamer1907/gopal-v2/bot/internal/media"
-	"github.com/thegamer1907/gopal-v2/bot/internal/telegram"
 	"github.com/thegamer1907/gopal-v2/bot/internal/speech"
 	"github.com/thegamer1907/gopal-v2/bot/internal/store"
+	"github.com/thegamer1907/gopal-v2/bot/internal/telegram"
 )
 
 // Roles is the allowlist: Telegram user ID → "client" | "admin". It comes from
@@ -91,6 +91,9 @@ type Runner struct {
 	Lifecycle       lifecycle.Engine
 	GitHub          GitHubAPI
 	GitHubRetryable func(error) bool // default github.Retryable
+	// AppLogin is the GitHub App's bot login (Claude comments as the App). Only its
+	// comments are read as Claude's plan; "" accepts any Bot account.
+	AppLogin string
 	// ReconcileEvery is the backup GitHub check for the request being built (default
 	// 2 min); webhooks (Nudge) make it look sooner.
 	ReconcileEvery time.Duration

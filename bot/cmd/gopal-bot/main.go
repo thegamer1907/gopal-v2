@@ -101,6 +101,7 @@ func run() error {
 		return err
 	}
 	r.ReconcileEvery = cfg.ReconcileEvery
+	r.AppLogin = cfg.GitHubAppLogin
 	if gh != nil {
 		r.GitHub = gh
 		if cfg.GitHubEventsURL != "" {
