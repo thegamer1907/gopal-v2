@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {db} from '../../wailsjs/go/models';
-import {filterCustomers, NOTES_MAX, notesCounter, notesForSave} from '@/lib/customers';
+import {filterCustomers} from '@/lib/customers';
 
 const cust = (id: number, name: string, extra: Partial<db.Customer> = {}) =>
     db.Customer.createFrom({
@@ -14,13 +14,12 @@ const cust = (id: number, name: string, extra: Partial<db.Customer> = {}) =>
         pincode: '',
         gstin: '',
         mobile: '',
-        notes: '',
         ...extra,
     });
 
 describe('filterCustomers', () => {
     const list = [
-        cust(1, 'Agarwal General Store', {notes: 'Pays by CHEQUE every Monday'}),
+        cust(1, 'Agarwal General Store'),
         cust(2, 'Bansal Kirana Store', {city: 'Agra', mobile: '9000000002'}),
         cust(3, 'Dixit Super Mart', {nickName: 'Dixit', gstin: '00TEST0000A1Z9'}),
     ];
@@ -29,39 +28,23 @@ describe('filterCustomers', () => {
         expect(filterCustomers(list, '  ')).toEqual(list);
     });
 
-    it('matches notes, case-insensitively (issue #12)', () => {
-        expect(filterCustomers(list, 'cheque').map((c) => c.id)).toEqual([1]);
-        expect(filterCustomers(list, ' monday ').map((c) => c.id)).toEqual([1]);
-    });
-
-    it('still matches name, nick name, city, mobile and GSTIN', () => {
+    it('matches name, nick name, city, mobile and GSTIN, case-insensitively', () => {
         expect(filterCustomers(list, 'bansal').map((c) => c.id)).toEqual([2]);
-        expect(filterCustomers(list, 'dixit').map((c) => c.id)).toEqual([3]);
-        expect(filterCustomers(list, 'agra').map((c) => c.id)).toEqual([2]);
+        expect(filterCustomers(list, 'DIXIT').map((c) => c.id)).toEqual([3]);
+        expect(filterCustomers(list, ' agra ').map((c) => c.id)).toEqual([2]);
         expect(filterCustomers(list, '0000002').map((c) => c.id)).toEqual([2]);
         expect(filterCustomers(list, 'a1z9').map((c) => c.id)).toEqual([3]);
     });
 
-    it('copes with a customer whose notes are missing', () => {
-        const old = db.Customer.createFrom({...cust(4, 'Saini Stores'), notes: undefined});
-        expect(filterCustomers([old], 'saini').map((c) => c.id)).toEqual([4]);
-        expect(filterCustomers([old], 'cheque')).toEqual([]);
-    });
-});
-
-describe('notes helpers', () => {
-    it('caps notes at 500 characters', () => {
-        expect(NOTES_MAX).toBe(500);
+    // Issue #14 reverted Notes: even a stale object still carrying a notes field (e.g. from
+    // an old build) must not be found by its notes text.
+    it('does not match notes text (issue #14)', () => {
+        const stale = db.Customer.createFrom({...cust(4, 'Saini Stores'), notes: 'Pays by cheque every Monday'});
+        expect(filterCustomers([stale], 'cheque')).toEqual([]);
+        expect(filterCustomers([stale], 'saini').map((c) => c.id)).toEqual([4]);
     });
 
-    it('trims on save, keeps inner line breaks, and never exceeds the cap', () => {
-        expect(notesForSave('  Pays Monday\nCall first  ')).toBe('Pays Monday\nCall first');
-        expect(notesForSave('   ')).toBe('');
-        expect(notesForSave('x'.repeat(NOTES_MAX + 20))).toHaveLength(NOTES_MAX);
-    });
-
-    it('shows how much of the cap is used', () => {
-        expect(notesCounter('')).toBe('0/500');
-        expect(notesCounter('hello')).toBe('5/500');
+    it('db.Customer has no notes field any more (issue #14)', () => {
+        expect('notes' in cust(5, 'Tiwari Traders')).toBe(false);
     });
 });

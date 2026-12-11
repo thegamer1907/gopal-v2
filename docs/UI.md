@@ -386,18 +386,14 @@ The client's standing feedback is that the UI **uses too much space**, so a dens
   "Standard"; digits only): blank or a whole number ≥ 1, else "Reminder days must be at least
   1." and Add/Save disabled (`reminderDaysValid` in `@/lib/lapsedCustomers`). Same field in
   `EditCustomerDialog`. It drives the Dashboard lapsed-customers card (see Dashboard).
-  **Notes** (2026-12-11, issue #12) is an 11th, optional field: a full-width multi-line
-  `Textarea` (`@/components/ui/textarea`, 3 rows, Enter makes a new line, `maxLength` 500 =
-  `NOTES_MAX` in `@/lib/customers`, with a small right-aligned "n/500" counter under it).
-  It never affects Add/Save validation. Same field in `EditCustomerDialog` (both modes, full
-  width, prefilled when editing).
+  A **Notes** box (issue #12, v0.15.6) was removed again on 2026-12-11 (issue #14): the
+  add form, `EditCustomerDialog` and the Add Order quick-add have no Notes, and the shadcn
+  `Textarea` it needed was removed too.
 - **Customers table** columns: **Name · Nick Name · Address · City · State · Pincode ·
-  GSTIN · Mobile · Reminder days (right-aligned, blank when not set) · Notes · Actions** — every field is shown; **Address1 and Address2 are merged
+  GSTIN · Mobile · Reminder days (right-aligned, blank when not set) · Actions** — every field is shown; **Address1 and Address2 are merged
   into one Address column** (comma-joined, skipping the join if Address 2 is blank) rather
-  than two separate columns. **Notes** is one line, cut off with "…" (`truncate`, max width),
-  with the full text on hover (native `title` tooltip). Search (`filterCustomers` in
-  `@/lib/customers`) matches name, nick name, city, mobile, GSTIN, or notes. Every
-  column except Address and Notes is sortable (`useTableSort`/`SortableHeader`, same as
+  than two separate columns. Search (`filterCustomers` in `@/lib/customers`) matches name,
+  nick name, city, mobile, or GSTIN. Every column except Address is sortable (`useTableSort`/`SortableHeader`, same as
   Items/Companies).
 - Each row has **Edit** (`EditCustomerDialog` — same 9-field grid + State picker) and
   **Delete** (controlled `AlertDialog`; backend refuses if any sales order still uses it).

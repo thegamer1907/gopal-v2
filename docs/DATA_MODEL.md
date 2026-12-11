@@ -166,13 +166,21 @@ defaults to `''` so a partially-filled customer saves cleanly.
 | `gstin` | TEXT NOT NULL DEFAULT '' | no format validation |
 | `mobile` | TEXT NOT NULL DEFAULT '' | stored as text |
 | `reminder_days` | INTEGER (nullable) | (label: **Reminder days**) migration id 17 (additive, issue #10). NULL = not set: the Dashboard lapsed-customers card's standard rule. A number N (≥ 1) = the customer shows on that card only once N days have passed since their last order. Existing customers get NULL. |
-| `notes` | TEXT NOT NULL DEFAULT '' | (label: **Notes**) migration id 18 (additive, issue #12): `ALTER TABLE customers ADD COLUMN notes TEXT NOT NULL DEFAULT '';`. Optional free text, '' = no notes; existing customers get ''. Saved trimmed, at most 500 characters (`db.NotesMaxLen`, counted in characters; the form's textarea has the same cap). Shown on the Customers page only (not orders, reports, exports or the Dashboard). |
+
+**`notes` — added and dropped again.** Migration id 18 (issue #12, shipped in v0.15.6) added
+`customers.notes TEXT NOT NULL DEFAULT ''`. The client didn't want it, so migration id 19
+(issue #14, 2026-12-11) drops it: `ALTER TABLE customers DROP COLUMN notes;`. Migration 18
+stays in the list unchanged because v0.15.6 installs already recorded it; a fresh database
+runs 18 then 19, a v0.15.6 one runs only 19, and both end with the columns above. This is the
+one deliberate column drop so far, a breaking change Harshit explicitly approved (see the policy
+above): any notes typed on v0.15.6 are deleted; every customer row and every other column is
+kept (`TestMigration19UpgradesV0156` checks it on the v0.15.6 snapshot).
 
 `sales_orders.customer_id` now references `customers(id)` — `DeleteCustomer` is guarded
 the same way as `DeleteCompany`/`DeleteItem` (refuses with a friendly count when any sales
 order still uses the customer).
 
-> Go: `db.Customer` (all 12 fields; `ReminderDays *int64`, nil = NULL, refused below 1; `Notes string`, trimmed, refused over 500 characters) + `AddCustomer`/`UpdateCustomer`/`DeleteCustomer`/
+> Go: `db.Customer` (all 11 fields; `ReminderDays *int64`, nil = NULL, refused below 1) + `AddCustomer`/`UpdateCustomer`/`DeleteCustomer`/
 > `ListCustomers` (ordered by name) in `internal/db/customers.go`, passed as a whole struct
 > (not flat params, since there are 9 editable fields) — exposed via `app.go`. UI: a
 > Companies/Items-style master page (`/customers`) with a **`StateCombobox`**

@@ -8,7 +8,7 @@ spec (what it does, key behaviors). Move items between sections as work progress
 
 ## Shipped
 
-_Done (2026-12-11, unreleased): **Customer Notes** (issue #12) — optional free-text "Notes" on the Customers master: a multi-line box (max 500 characters, with an "n/500" counter) in the add form and the Edit customer dialog (also its quick-add mode on Add Order, prefilled when editing), and a Notes column in the Customers table (one line, cut off with "…", full text on hover; not sortable). The Customers search box also matches notes. New `customers.notes` column (migration 18, `TEXT NOT NULL DEFAULT ''`); existing customers get empty notes. Not shown on orders, reports, exports or the Dashboard. See DECISIONS._
+_Reverted (2026-12-11, issue #14; see Rejected): ~~**Customer Notes** (issue #12)~~ — optional free-text "Notes" on the Customers master: a multi-line box (max 500 characters, with an "n/500" counter) in the add form and the Edit customer dialog (also its quick-add mode on Add Order, prefilled when editing), and a Notes column in the Customers table (one line, cut off with "…", full text on hover; not sortable). The Customers search box also matches notes. New `customers.notes` column (migration 18, `TEXT NOT NULL DEFAULT ''`); existing customers get empty notes. Not shown on orders, reports, exports or the Dashboard. See DECISIONS._
 _Done (2026-12-10, unreleased): **Sales Report: no Totals row** (issue #10, change 1) — the bold Totals row (Qty + Final Amount sums) is gone from the Sales Report Excel download and from its on-screen View. Purchase Summary and Stock Report keep their Totals rows. See DECISIONS._
 _Done (2026-12-10, unreleased): **Per-customer Reminder days** (issue #10, change 2) — optional "Reminder days" on the Customers master (add form, Edit customer dialog, table column; new nullable `customers.reminder_days`, migration 17). The Dashboard's "Customers who haven't ordered lately" card lists a customer with Reminder days N only once N days have passed since their last order (and then always, outside the top-10 cap); blank keeps the standard rule; Don't remind me still applies. See DECISIONS._
 _Done (2026-12-10, unreleased): **Sales Report: Delivery # range** (issue #8) — Reports → Sales Report gets a Delivery # From / To pair (same type-or-pick boxes as the Delivered Orders cards; blank = open-ended). It is AND-ed with the date range and delivery status, applies to View and Download Excel, and an unknown number (or From after To) shows an error and disables both buttons. Frontend-only. See DECISIONS._
@@ -306,4 +306,7 @@ _None._
 _Capture raw feature ideas here as they come up (from us or the client)._
 
 ## Rejected
-_None yet. When we reject an idea, note it here with a one-line reason._
+_When we reject an idea, note it here with a one-line reason._
+- **Customer Notes** (issue #12, shipped in v0.15.6; reverted 2026-12-11, issue #14) — Harshit had asked for it
+  by mistake. The Notes box, Notes column and notes search are gone, and migration 19 drops `customers.notes`
+  (any notes typed on v0.15.6 are deleted). See DECISIONS 2026-12-11.

@@ -8,8 +8,6 @@ import {StateCombobox} from '@/components/StateCombobox';
 import {MobileInput} from '@/components/MobileInput';
 import {NumberInput} from '@/components/NumberInput';
 import {reminderDaysFromInput, reminderDaysToInput, reminderDaysValid} from '@/lib/lapsedCustomers';
-import {NOTES_MAX, notesCounter, notesForSave} from '@/lib/customers';
-import {Textarea} from '@/components/ui/textarea';
 import {
     Dialog,
     DialogContent,
@@ -42,7 +40,6 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
     const [pincode, setPincode] = useState('');
     const [gstin, setGstin] = useState('');
     const [reminderDays, setReminderDays] = useState('');
-    const [notes, setNotes] = useState('');
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
 
@@ -61,7 +58,6 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
             setPincode(customer.pincode);
             setGstin(customer.gstin);
             setReminderDays(reminderDaysToInput(customer.reminderDays));
-            setNotes(customer.notes ?? '');
         } else {
             setName(initialName ?? '');
             setNickName('');
@@ -73,7 +69,6 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
             setPincode('');
             setGstin('');
             setReminderDays('');
-            setNotes('');
         }
         setError('');
     }, [open, customer, initialName]);
@@ -101,7 +96,6 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
                 gstin: gstin.trim(),
                 mobile: mobile.trim(),
                 reminderDays: reminderDaysFromInput(reminderDays),
-                notes: notesForSave(notes),
             };
             const saved = customer
                 ? await UpdateCustomer({id: customer.id, ...fields} as db.Customer)
@@ -129,6 +123,7 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
 
                 <form
                     className="grid gap-3 sm:grid-cols-2"
+                    data-testid="edit-customer-form"
                     onSubmit={(e) => {
                         e.preventDefault();
                         save();
@@ -185,19 +180,6 @@ export function EditCustomerDialog({open, onOpenChange, customer, initialName, o
                         {!reminderValid && (
                             <p className="text-xs text-destructive">Reminder days must be at least 1.</p>
                         )}
-                    </div>
-                    <div className="grid gap-2 sm:col-span-2">
-                        <Label htmlFor="ec-notes">Notes</Label>
-                        <Textarea
-                            id="ec-notes"
-                            data-testid="edit-customer-notes"
-                            rows={3}
-                            maxLength={NOTES_MAX}
-                            placeholder="Anything to remember about this customer (optional)"
-                            value={notes}
-                            onChange={(e) => setNotes(e.target.value)}
-                        />
-                        <p className="text-right text-xs text-muted-foreground">{notesCounter(notes)}</p>
                     </div>
                     {error && <p className="text-sm text-destructive sm:col-span-2">{error}</p>}
                 </form>

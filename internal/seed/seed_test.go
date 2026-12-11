@@ -120,24 +120,6 @@ func TestSeedReminderDays(t *testing.T) {
 	}
 }
 
-// The demo for issue #12 relies on Agarwal General Store having Notes and the others none.
-func TestSeedCustomerNotes(t *testing.T) {
-	conn, _ := dbtest.Seeded(t)
-	custs, err := db.ListCustomers(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range custs {
-		want := ""
-		if c.Name == "Agarwal General Store" {
-			want = seed.AgarwalNotes
-		}
-		if c.Notes != want {
-			t.Errorf("%s: notes %q, want %q", c.Name, c.Notes, want)
-		}
-	}
-}
-
 func TestSeedIsDeterministic(t *testing.T) {
 	a, _ := dbtest.Seeded(t)
 	b, _ := dbtest.Seeded(t)

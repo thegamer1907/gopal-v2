@@ -28,7 +28,6 @@ export namespace db {
 	    gstin: string;
 	    mobile: string;
 	    reminderDays?: number;
-	    notes: string;
 
 	    static createFrom(source: any = {}) {
 	        return new Customer(source);
@@ -47,7 +46,6 @@ export namespace db {
 	        this.gstin = source["gstin"];
 	        this.mobile = source["mobile"];
 	        this.reminderDays = source["reminderDays"];
-	        this.notes = source["notes"];
 	    }
 	}
 	export class CustomerSnooze {
